@@ -1,4 +1,8 @@
 # AGENTS.md
+
+> Wspólne zasady pracy, bezpieczeństwo, decyzje i otwarte sprawy całego projektu (aplikacja + 3 serwery):
+> BoardGamesApp: docs/AGENT-HANDOFF.md (qubus79/BoardGamesApp) — przeczytaj przed zmianami.
+
 # Guide for agentic coding assistants in this repo
 
 This repository is a FastAPI backend for BoardGameGeek collection/hotness data.
