@@ -10,10 +10,10 @@
 
 | Repo (GitHub) | Ścieżka na Macu | Co to | Technologia | Wdrożenie |
 |---|---|---|---|---|
-| `qubus79/BoardGamesApp` | `/Users/pawel/Developer/BGA/xcode/BoardGamesApp` | aplikacja iOS (iPhone + iPad), widget, Live Activity | SwiftUI + Core Data, iOS 26 | Xcode na Macu użytkownika |
-| `qubus79/games-api` | `/Users/pawel/Developer/BGA/games-api` | premiery Znad Planszy, kalendarz Planszeo, The Shelf (Discord), przesyłki Parcel/Ship24, łączenie ocen, ręczne linki BGG | FastAPI, async SQLAlchemy, Postgres | Railway |
-| `qubus79/bgg-api` | `/Users/pawel/Developer/BGA/bgg-api` | kolekcja BGG, akcesoria, Hotness, plays | FastAPI | Railway |
-| `qubus79/sleeves-api` | `/Users/pawel/Developer/BGA/sleeves-api` | rozmiary i paczki koszulek, wymagania koszulek z BGG | FastAPI | Railway |
+| `qubus79/BoardGamesApp` | `/Users/pawel/Developer/apps/BoardGameApp/xcode/BoardGamesApp` | aplikacja iOS (iPhone + iPad), widget, Live Activity | SwiftUI + Core Data, iOS 26 | Xcode na Macu użytkownika |
+| `qubus79/games-api` | `/Users/pawel/Developer/apps/BoardGameApp/games-api` | premiery Znad Planszy, kalendarz Planszeo, The Shelf (Discord), przesyłki Parcel/Ship24, łączenie ocen, ręczne linki BGG | FastAPI, async SQLAlchemy, Postgres | Railway |
+| `qubus79/bgg-api` | `/Users/pawel/Developer/apps/BoardGameApp/bgg-api` | kolekcja BGG, akcesoria, Hotness, plays | FastAPI | Railway |
+| `qubus79/sleeves-api` | `/Users/pawel/Developer/apps/BoardGameApp/sleeves-api` | rozmiary i paczki koszulek, wymagania koszulek z BGG | FastAPI | Railway |
 
 - Trzy serwery mają **jedną wspólną bazę Postgres** na Railway (`job_runs.service` rozróżnia
   serwisy). `app/jobs.py`, `app/utils/daily_summary.py`, `app/utils/telegram_notify.py` to kopie
@@ -28,7 +28,7 @@
 
 ### Zespół i współpraca z użytkownikiem
 
-- Zespół agentów w Orca (projekt-folder `BGA`): **Lider projektu** i 4 workery, każdy w swoim repo.
+- Zespół agentów w Orca (projekt-folder `BoardGameApp`): **Lider projektu** i 4 workery, każdy w swoim repo.
   Użytkownik rozmawia tylko z Liderem. Worker zmienia wyłącznie swoje repo; zmiany przekrojowe
   (API ↔ aplikacja) planuje Lider — najpierw kontrakt (endpoint, pola, kody błędów), potem zlecenia.
 - Użytkownik pisze po polsku — **odpowiadaj po polsku**. Teksty w UI aplikacji po angielsku,
