@@ -27,7 +27,7 @@ HOT_PERSONS_URL = f"{BGG_XML_BASE}/hot?type=boardgameperson"
 THING_URL_TMPL = f"{BGG_XML_BASE}/thing?id={{bgg_id}}&stats=1"
 
 BGG_API_TOKEN = os.getenv("BGG_API_TOKEN")
-USER_AGENT = "BoardGamesApp/1.0 (+contact: your-email@example.com)"
+USER_AGENT = os.getenv("BGG_USER_AGENT", "BoardGamesApp-bgg-api/1.0")
 HOTNESS_DETAIL_CONCURRENCY = int(os.getenv("BGG_HOTNESS_DETAIL_CONCURRENCY", "1"))
 HOTNESS_DETAIL_PAUSE_SECONDS = float(os.getenv("BGG_HOTNESS_DETAIL_PAUSE_SECONDS", "1.5"))
 BGG_REQUEST_PAUSE_SECONDS = float(os.getenv("BGG_REQUEST_PAUSE_SECONDS", "0.8"))

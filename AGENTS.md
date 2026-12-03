@@ -158,9 +158,11 @@ Linting:
 - Do not invent lint commands. If you add a linter, document it here.
 
 Testing:
-- pytest, tests live in tests/. No pytest.ini or tox.ini — plain `python -m pytest`.
-- app/config imports require DATABASE_URL to be set; any dummy URL works:
-  DATABASE_URL="postgresql+asyncpg://u:p@localhost/db" python -m pytest -q
+- pytest, tests live in tests/. No pytest.ini or tox.ini. Test deps are in
+  requirements-dev.txt (`-r requirements.txt` + pytest); run through uv:
+  DATABASE_URL="postgresql+asyncpg://u:p@localhost/db" uv run --no-project --with-requirements requirements-dev.txt python -m pytest -q
+- app/database.py requires DATABASE_URL to be set at import; any dummy URL works.
+- requirements.txt pins `==` the versions uv resolves; bump them deliberately.
 - Tests here do not touch the network or a real database. BGG is unreachable
   from CI, so scraper tests work on recorded response samples.
 
@@ -188,6 +190,7 @@ Key environment variables used in code:
 - REDIS_URL (optional, enables Redis-backed session cache)
 - BGG_HASH_REDIS_URL / BGG_HASH_REDIS_PASSWORD / BGG_HASH_REDIS_DB (dedicated Redis instance for collection/detail hashes; keeps the hash cache separate from `session_store`)
 - USER_AGENT (plays scraper)
+- BGG_USER_AGENT (collection/accessory/hotness scrapers; default neutral app name, no e-mail)
 - BGG_PLAYS_DELAY_SECONDS
 - BGG_PLAYS_SHOWCOUNT
 - BGG_PLAYS_SYNC_HOURS

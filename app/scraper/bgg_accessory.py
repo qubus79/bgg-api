@@ -26,7 +26,7 @@ from app.utils.model_helpers import apply_model_fields
 
 BGG_XML_BASE = "https://boardgamegeek.com/xmlapi2"
 BGG_API_TOKEN = os.getenv("BGG_API_TOKEN")
-USER_AGENT = "BoardGamesApp/1.0 (+contact: your-email@example.com)"
+USER_AGENT = os.getenv("BGG_USER_AGENT", "BoardGamesApp-bgg-api/1.0")
 THING_URL_TMPL = f"{BGG_XML_BASE}/thing?id={{ids}}&stats=1"
 # BGG `thing` przyjmuje do 20 identyfikatorów naraz — jedno zapytanie na
 # paczkę zamiast jednego na akcesorium.

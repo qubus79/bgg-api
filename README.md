@@ -16,7 +16,7 @@ Dane przechowywane są w bazie PostgreSQL i mogą być wykorzystywane przez apli
 - ✅ Import „Hotness” – osobno dla gier i osób (autorzy, ilustratorzy itd.)
 - ✅ Harmonogram (scheduler) aktualizacji danych (kolekcja co 3h, akcesoria co 6h, hotness co 6h, plays co 6h)
 - ✅ REST API z punktami `/health`, `/stats`, `/update`, `/` dla każdego zasobu
-- ✅ Gotowy do deploymentu na Railway, Render lub lokalnie via Docker
+- ✅ Wdrażany na Railway (`Procfile`), lokalnie przez `uvicorn`
 
 ---
 
@@ -41,8 +41,7 @@ app/
 │   ├── bgg_accessory.py
 │   └── bgg_hotness.py
 ├── tasks/                     # Harmonogramy aktualizacji danych
-├── utils/                     # Logowanie, helpery
-└── config.py                  # Ustawienia środowiska
+└── utils/                     # Logowanie, helpery
 ```
 
 ---
@@ -52,7 +51,6 @@ app/
 ### 1. Wymagania
 - Python 3.11+
 - PostgreSQL
-- (opcjonalnie) Docker + Docker Compose
 
 ### 2. Instalacja
 
@@ -81,7 +79,14 @@ BGG_USERNAME=qubus
 ### 4. Uruchom lokalnie
 
 ```bash
-uvicorn app.main:app --reload
+# --env-file wczytuje .env (python-dotenv z uvicorn[standard]); aplikacja sama .env nie czyta
+uvicorn app.main:app --reload --env-file .env
+```
+
+Testy (zależności testowe w `requirements-dev.txt`):
+
+```bash
+DATABASE_URL="postgresql+asyncpg://u:p@localhost/db" uv run --no-project --with-requirements requirements-dev.txt python -m pytest -q
 ```
 
 ---

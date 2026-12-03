@@ -28,8 +28,8 @@ from app.services.bgg.auth_session import BGGAuthSessionManager
 # =============================================================================
 
 BGG_XML_BASE = "https://boardgamegeek.com/xmlapi2"
-BGG_API_TOKEN = os.getenv("BGG_API_TOKEN")  # ustaw w .env / docker-compose
-USER_AGENT = "BoardGamesApp/1.0 (+contact: your-email@example.com)"
+BGG_API_TOKEN = os.getenv("BGG_API_TOKEN")  # zmienna środowiskowa (Railway Variables)
+USER_AGENT = os.getenv("BGG_USER_AGENT", "BoardGamesApp-bgg-api/1.0")
 
 BGG_PRIVATE_BASE = "https://boardgamegeek.com"
 BGG_PRIVATE_USER_ID = int(os.getenv("BGG_PRIVATE_USER_ID", "2382533"))

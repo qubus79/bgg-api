@@ -1,0 +1,3 @@
+# Zależności do testów — produkcja (Railway) instaluje tylko requirements.txt.
+-r requirements.txt
+pytest==9.2.0
