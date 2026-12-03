@@ -1,7 +1,129 @@
 # AGENTS.md
 
-> Wspólne zasady pracy, bezpieczeństwo, decyzje i otwarte sprawy całego projektu (aplikacja + 3 serwery):
-> BoardGamesApp: docs/AGENT-HANDOFF.md (qubus79/BoardGamesApp) — przeczytaj przed zmianami.
+## Projekt BGA — zasady wspólne
+
+> Ta sekcja jest **identyczna** w `AGENTS.md` wszystkich 4 repo (BoardGamesApp, games-api, bgg-api,
+> sleeves-api) — ten sam wzorzec co identyczne kopie `app/jobs.py`. Przy zmianie zaktualizuj ją
+> we wszystkich 4 plikach (skopiuj całą sekcję i sprawdź `diff`). Zasady tego repo są niżej.
+
+### Projekt
+
+| Repo (GitHub) | Ścieżka na Macu | Co to | Technologia | Wdrożenie |
+|---|---|---|---|---|
+| `qubus79/BoardGamesApp` | `/Users/pawel/Developer/BGA/xcode/BoardGamesApp` | aplikacja iOS (iPhone + iPad), widget, Live Activity | SwiftUI + Core Data, iOS 26 | Xcode na Macu użytkownika |
+| `qubus79/games-api` | `/Users/pawel/Developer/BGA/games-api` | premiery Znad Planszy, kalendarz Planszeo, The Shelf (Discord), przesyłki Parcel/Ship24, łączenie ocen, ręczne linki BGG | FastAPI, async SQLAlchemy, Postgres | Railway |
+| `qubus79/bgg-api` | `/Users/pawel/Developer/BGA/bgg-api` | kolekcja BGG, akcesoria, Hotness, plays | FastAPI | Railway |
+| `qubus79/sleeves-api` | `/Users/pawel/Developer/BGA/sleeves-api` | rozmiary i paczki koszulek, wymagania koszulek z BGG | FastAPI | Railway |
+
+- Trzy serwery mają **jedną wspólną bazę Postgres** na Railway (`job_runs.service` rozróżnia
+  serwisy). `app/jobs.py`, `app/utils/daily_summary.py`, `app/utils/telegram_notify.py` to kopie
+  utrzymywane identycznie we wszystkich trzech repo (szczegóły w `games-api/AGENTS.md`).
+- Railway wdraża serwery **automatycznie z `main`** — push na `main` repo API to wdrożenie produkcyjne.
+- Planszeo pobiera **program na Macu użytkownika** (`games-api/tools/planszeo-mac/`, cron co 6 h),
+  bo planszeo.pl wpuszcza bez weryfikacji tylko połączenia z Polski. Telefon pobiera tylko jako zapas.
+- Zewnętrzne źródła: BGG (XML API, strona, `api.geekdo.com`), Znad Planszy, Planszeo, The Shelf
+  (Discord), Parcel (parcelapp.net), Ship24, Telegram (powiadomienia o błędach).
+- Aktualna wersja aplikacji: `MARKETING_VERSION` w `BoardGamesApp.xcodeproj/project.pbxproj`
+  i pierwszy wpis `BoardGamesApp/Resources/CHANGELOG.md`.
+
+### Zespół i współpraca z użytkownikiem
+
+- Zespół agentów w Orca (projekt-folder `BGA`): **Lider projektu** i 4 workery, każdy w swoim repo.
+  Użytkownik rozmawia tylko z Liderem. Worker zmienia wyłącznie swoje repo; zmiany przekrojowe
+  (API ↔ aplikacja) planuje Lider — najpierw kontrakt (endpoint, pola, kody błędów), potem zlecenia.
+- Użytkownik pisze po polsku — **odpowiadaj po polsku**. Teksty w UI aplikacji po angielsku,
+  komentarze w kodzie po polsku (jak w edytowanym pliku).
+- Użytkownik sam sprawdza aplikację na **iPhonie** (Xcode na Macu) — **nie używa symulatora**.
+  Testy na telefonie robi według instrukcji i wkleja logi z konsoli Xcode.
+- Agent nie ma dostępu do sesji BGG użytkownika w przeglądarce. Adresy zapytań strony BGG (zakładka
+  Network) podaje użytkownik — tylko URL i Response.
+- „Wytłumacz”, „nic nie zmieniaj na razie” = **nie zmieniaj kodu**, tylko wyjaśnij. Przy pracy
+  graficznej i większych decyzjach: najpierw propozycja, wdrożenie po akceptacji.
+- **Prawdziwe rozwiązanie zamiast obejścia** — bez dodatkowych pól na obejście problemu (np. `…Minutes`
+  zamiast zmiany typu pola) i bez „błędnych, przyciętych danych”.
+- Gdy wynik zależy od decyzji (kilka sensownych dróg, ryzyko dla danych), przedstaw opcje
+  z rekomendacją i zapytaj — nie zgaduj.
+- Raport po każdej zmianie: co zmienione, co **sprawdzone** (i jak), co **niesprawdzone**,
+  co użytkownik ma zrobić (krok po kroku). Zawsze jasno, czego nie zbudowano i nie przetestowano.
+- Propozycje pominięte na życzenie — nie przypominać (lista w `games-api/docs/to-verify.md`).
+
+### Zasady pracy (obowiązkowe przy każdej zmianie)
+
+- **Weryfikuj, nie zgaduj.** Przed użyciem jakiejkolwiek nazwy (pole, typ, funkcja, etykieta
+  parametru, przypadek enuma, asset, klucz, kolumna, endpoint, ustawienie) otwórz deklarację
+  i sprawdź pisownię i typ.
+- **Najpierw diagnoza, potem poprawka.** Gdy przyczyna nie wynika jednoznacznie z kodu, testu
+  albo logu: dodaj tymczasowe logowanie (wyraźnie oznaczone `TYMCZASOWE`), poproś o log, dopiero
+  wtedy naprawiaj. Po diagnozie usuń logowanie.
+- **API zewnętrzne** sprawdzaj w dokumentacji albo na żywych odpowiedziach. Nie testuj adresów na
+  ślepo. Gdy nie znasz adresu — poproś użytkownika o adresy z zakładki Network (tylko URL
+  i Response, **nigdy nagłówki ani ciasteczka**). Zewnętrzne API zmieniają się bez zapowiedzi
+  (BGG 11–12.2026: nowe endpointy previews, ścieżki mediów w liczbie pojedynczej).
+- Kod bazodanowy serwerów sprawdzaj na **tymczasowym Postgresie** (przepis w `games-api/AGENTS.md`)
+  i podawaj prawdziwy wynik. Czasy zmian dla `/…/changes` zawsze czasem bazy, nic nie może się
+  prześlizgnąć (szczegóły w `AGENTS.md` każdego serwera).
+- **Dokumentacja:** każda zmiana architektury → aktualizuj `AGENTS.md` danego repo (zwięźle, stan
+  obecny, bez historii). Sprawy do sprawdzenia przez użytkownika i propozycje →
+  `games-api/docs/to-verify.md` (po sprawdzeniu usuwać).
+- **Git:** praca na gałęzi `bga/<NNN>-<opis>` w swoim repo; commit z pierwszą linią po angielsku
+  (co i dlaczego), w treści — co zweryfikowano. **Bez merge'a do `main`, pusha i wdrożenia**, dopóki
+  Lider nie przekaże zgody użytkownika po kontroli. Nie dodawaj plików hurtem (`git add -A`) —
+  tylko te, które zmieniłeś.
+
+### Bezpieczeństwo i granice (bezwzględne)
+
+- **Ciasteczka i sesje:** nigdy nie proś o wartości ciasteczek, sesji ani nagłówków autoryzacji
+  i nie używaj ich, nawet gdy użytkownik je wklei. Proś tylko o URL i treść odpowiedzi
+  (Payload/Response).
+- **Sekrety tylko w Railway Variables / Keychain:** `PLANSZEO_IMPORT_KEY` (Railway, `config.json`
+  programu Planszeo na Macu z chmod 600, Keychain iPhone'a), `PARCEL_API_KEY`, `SHIP24_API_KEY`,
+  token Discord (tylko Railway). Nie wklejać do rozmowy, repo, logów, zleceń ani raportów.
+  `BGG_AUTH_TOKEN` w games-api pusty w repo. `BGGSecrets` w aplikacji ma zakodowane tokeny —
+  świadoma decyzja użytkownika, nie powielać.
+- Token BGG `authToken` (oznaczenia previews) — **tylko w pamięci, nigdy w logach**.
+- **Bez obchodzenia zabezpieczeń:** żadnego losowania czasu, rotacji tokenów, obchodzenia limitów,
+  podszywania się pod przeglądarkę; **nie obchodzić weryfikacji Planszeo** (Turnstile).
+  Blokad sieci i odmów systemu uprawnień też nie obchodzić — poprosić o zgodę.
+- Wyjątek „zmienne bezpośrednio w kodzie” dotyczy WYŁĄCZNIE osobnego skryptu Notion
+  `premiery_import_fixed.py`, nie tych repo.
+
+### Kluczowe decyzje produktowe (obowiązują)
+
+- **BGG id premiery Znad Planszy wyłącznie z sekcji „Linki” strony ZP + ręcznie** (`PUT /bgg-links`:
+  „Find on BGG” / „Fix BGG link”) — bez zgadywania z reszty strony (pomiar 2026-12-02: 328 zgadnięć,
+  0 trafnych). To samo dla linku do kampanii. Po ręcznym nadaniu id premiera przejmuje ocenę gry
+  z Planszeo.
+- **BGG id gry Planszeo ze zbiórki** (ten sam klucz kampanii co kampania The Shelf / BGG) dostaje
+  **tylko gra podstawowa („Gra podstawowa”), która jest sama w swojej zbiórce** — zbiórka sprzedaje
+  też dodatki i akcesoria. Ta sama reguła na serwerze (games-api `match_campaign`) i w aplikacji
+  (`BGGConnect.campaignBggId`). Pozostałe gry → „Find on BGG”.
+- **Łączenie premier Znad Planszy ↔ Planszeo wyłącznie po BGG id** — tytuły są zawodne. Gra bez BGG
+  id to osobna pozycja aż do „Find on BGG” (`PUT /bgg-links`); filtr „Without BGG ID” w trzech
+  listach pomaga je znaleźć. Synchronizacja ocen też tylko po BGG id (`app/interest_link.py`,
+  nowsza ocena wygrywa). Bez synchronizacji par po tytule.
+- Wspólna lista premier: **jedna karta na grę** — BGG id + zgodny tytuł; wszystkie daty sluga
+  Planszeo razem; różne tytuły z jednym id → osobne karty „Shared BGG ID” + „Fix BGG link”; różne
+  produkty Planszeo osobno. Ocena tylko w obrębie karty (karta pokazuje mocniejszą z ocen członków —
+  niezależnie od „Source First”). Pierwszeństwo decyduje o tytule, okładce, dacie/sekcji (najbliższy
+  nadchodzący termin), sortowaniu i otwieranych szczegółach. Lista samej Znad Planszy: 1 karta =
+  1 premiera.
+- Format dat: zawsze angielski, `AppDate` („05 November 2026”).
+- Ikony sekcji: gotowe PNG od użytkownika (Sleeving, Packs, Add-ons) w `Assets.xcassets/Section_*`,
+  **bez generatorów w repo**; Hotness 🔥, Campaigns „All” 🚀, Backed 📦 — systemowe emoji.
+  Przed tytułami ekranów ikona sekcji. Tytuły: „My Games”, „My Accessories”.
+- Brak obrazka gry: zawsze `no_image_placeholder` (także przy błędzie wczytania i dla zastępczego
+  obrazka BGG „No image available” — `AppStyle.coverURL`; wzorzec `pic1657689` niezweryfikowany).
+- Liczby z serwera w polach Core Data: czas gry `Integer 32` (pełna wartość — BGG ma gry z 60 000 min).
+  Pozostałe pola `Int16/Int32(clamping:)` — **użytkownik zdecydował zostawić bez zmian**.
+- Przesyłki: Parcel to źródło główne, Ship24 tylko najnowszy status (limit 10 nowych przesyłek
+  w miesiącu; odbiór nie zwalnia limitu). Z Parcel numer usuwa się ręcznie.
+
+### Otwarte sprawy
+
+Wszystkie otwarte sprawdzenia i propozycje (aplikacja i serwery) są w `games-api/docs/to-verify.md`
+— nie zaczynaj propozycji „do decyzji” bez zgody użytkownika.
+
+---
 
 # Guide for agentic coding assistants in this repo
 
