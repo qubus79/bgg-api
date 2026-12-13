@@ -389,7 +389,19 @@ async def update_bgg_plays_from_collection(ctx=None) -> Dict[str, Any]:
         "New plays": inserted_titles,
         "Updated plays": updated_titles,
     }
-    await send_scrape_message("BGG plays sync", "✅ SUCCESS", start_time, end_time, stats, details)
+    # Błąd pojedynczej gry jest łapany, żeby jedna gra nie przerwała reszty.
+    # Gdy jednak padły WSZYSTKIE, nic się nie odświeżyło — to porażka zadania,
+    # a nie sukces z zerami (np. BGG niedostępne).
+    all_failed = bool(games_total) and errors_total >= games_total
+    await send_scrape_message(
+        "BGG plays sync",
+        "⚠️ FAILED" if all_failed else "✅ SUCCESS",
+        start_time,
+        end_time,
+        stats,
+        details,
+        severity="error" if all_failed else "success",
+    )
     result = {
         "games": games_total,
         "skipped_games": unplayed,
@@ -398,10 +410,7 @@ async def update_bgg_plays_from_collection(ctx=None) -> Dict[str, Any]:
         "skipped": skipped_total,
         "errors": errors_total,
     }
-    # Błąd pojedynczej gry jest łapany, żeby jedna gra nie przerwała reszty.
-    # Gdy jednak padły WSZYSTKIE, nic się nie odświeżyło — to porażka zadania,
-    # a nie sukces z zerami (np. BGG niedostępne).
-    if games_total and errors_total >= games_total:
+    if all_failed:
         result["status"] = "failed"
         result["error"] = f"Pobieranie plays nie powiodło się dla żadnej z {games_total} gier"
     return result

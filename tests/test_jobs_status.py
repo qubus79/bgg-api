@@ -66,6 +66,7 @@ def test_reported_failure_marks_job_failed(run_job):
     assert record.error == "job reported status=failed"
     assert record.result == {"status": "failed"}
     assert notified == ["job reported status=failed"]
+    assert record.stage == "done"
 
 
 def test_reported_error_uses_message_from_result(run_job):
@@ -146,6 +147,70 @@ def test_run_foreground_returns_reported_result(monkeypatch, run_job):
     finally:
         jobs._JOBS.pop("test_fg", None)
         jobs._FUNCS.pop("test_fg", None)
+
+
+class _Rows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def mappings(self):
+        return self
+
+    def all(self):
+        return self._rows
+
+
+class _RestoreSession:
+    rows = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    async def execute(self, *_args, **_kwargs):
+        return _Rows(self.rows)
+
+    async def commit(self):
+        return None
+
+
+def _row(state, result):
+    finished = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
+    return {
+        "job": "test_restore", "run_id": "r1", "state": state, "trigger": "schedule",
+        "stage": "done", "stage_detail": None, "stage_index": None, "stage_count": None,
+        "progress_current": None, "progress_total": None, "progress_unit": None,
+        "counters": {}, "started_at": finished, "finished_at": finished,
+        "result": result, "error": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "state, result, counted",
+    [
+        ("succeeded", {"status": "done"}, True),
+        # Wiersz sprzed poprawki: porażka zgłoszona wynikiem zapisana jako sukces.
+        ("succeeded", {"status": "failed"}, False),
+        ("failed", None, False),
+    ],
+)
+def test_restore_counts_only_real_successes(monkeypatch, state, result, counted):
+    async def fn():
+        return None
+
+    jobs.register("test_restore", fn)
+    _RestoreSession.rows = [_row(state, result)]
+    monkeypatch.setattr(jobs, "AsyncSessionLocal", _RestoreSession)
+    try:
+        asyncio.run(jobs.init_jobs_table())
+        record = jobs._JOBS["test_restore"]
+        assert record.state == state
+        assert (record.last_success_at is not None) is counted
+    finally:
+        jobs._JOBS.pop("test_restore", None)
+        jobs._FUNCS.pop("test_restore", None)
 
 
 def test_engine_pings_pooled_connections():

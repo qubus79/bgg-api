@@ -65,7 +65,14 @@ SUMMARY_JOBS: Dict[str, Tuple[str, bool]] = {
 }
 
 # Wiersze przepisane przy starcie procesu — redeploy nie jest awarią.
-RESTART_ERROR = "przerwane: restart serwera"
+# `init_jobs_table` w app/jobs.py zapisuje angielski tekst; polski mają
+# starsze wiersze w bazie — rozpoznajemy oba.
+RESTART_ERROR = "interrupted: server restart"
+RESTART_ERRORS = (RESTART_ERROR, "przerwane: restart serwera")
+
+
+def _is_restart(run: Dict[str, Any]) -> bool:
+    return (run.get("error") or "") in RESTART_ERRORS
 
 # Zadania nazywają to samo różnie; mapy dają jedną etykietę na jedno pojęcie.
 # Klucz spoza map jest pomijany, a nie zgadywany — lepiej nie pokazać liczby
@@ -242,8 +249,8 @@ def _duration(run: Dict[str, Any]) -> Optional[timedelta]:
 
 def build_note(runs: List[Dict[str, Any]]) -> str:
     """Zdanie o przebiegach: ile, ile udanych, restarty, ostatni i najdłuższy."""
-    restarts = [r for r in runs if (r.get("error") or "") == RESTART_ERROR]
-    real = [r for r in runs if (r.get("error") or "") != RESTART_ERROR]
+    restarts = [r for r in runs if _is_restart(r)]
+    real = [r for r in runs if not _is_restart(r)]
     failed = [r for r in real if r.get("state") == "failed"]
 
     parts = [_plural(len(real), "przebieg", "przebiegi", "przebiegów")]
@@ -329,7 +336,7 @@ async def run_daily_summary(ctx=None) -> Dict[str, Any]:
             sent += 1
             continue
 
-        real = [r for r in job_runs if (r.get("error") or "") != RESTART_ERROR]
+        real = [r for r in job_runs if not _is_restart(r)]
         failed = sum(1 for r in real if r.get("state") == "failed")
         stats = _stats_block(_sum_flow(real), _last_stock(real), failed)
 

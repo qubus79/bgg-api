@@ -340,8 +340,7 @@ async def run_foreground(name: str, trigger: str = "manual", **kwargs: Any) -> d
     if record.state == "succeeded":
         return record.result or {"status": "ok"}
     if record.result is not None:
-        # Porażka zgłoszona w wyniku — stare endpointy oddają go jak dotąd.
-        return record.result
+        return record.result   # porażka zgłoszona wynikiem — oddajemy go w całości
     return {"status": "failed", "error": record.error}
 
 
@@ -357,12 +356,12 @@ async def request_cancel(name: str) -> JobRecord:
     return record
 
 
-FAILED_RESULT_STATUSES = ("failed", "error")
+_FAILED_STATUSES = ("failed", "error")
 
 
 def _reported_failure(result: dict) -> str | None:
-    """Opis porażki zgłoszonej w wyniku (`status` = failed/error), inaczej None."""
-    if str(result.get("status") or "").lower() not in FAILED_RESULT_STATUSES:
+    """Opis porażki zgłoszonej wynikiem (`status` = failed/error), inaczej None."""
+    if str(result.get("status") or "").lower() not in _FAILED_STATUSES:
         return None
     for key in ("error", "note"):
         if result.get(key):
@@ -385,11 +384,12 @@ async def _runner(name: str, record: JobRecord, kwargs: dict) -> None:
             record.result = {"status": "ok"}
         reported_error = _reported_failure(record.result)
         if reported_error is not None:
-            # Funkcja złapała błąd sama i zwróciła go w wyniku. To porażka tak
-            # samo jak wyjątek: bez tego /jobs pokazywał „succeeded" i przestawiał
-            # last_success_at, choć dane się nie odświeżyły.
+            # Funkcja złapała błąd sama i zwróciła wynik zamiast rzucić — to
+            # nadal porażka: bez zmiany last_success_at, z powiadomieniem.
             record.state = "failed"
             record.error = reported_error
+            record.stage = "done"
+            record.stage_detail = None
             log_error(f"❌ Job '{name}' zgłosił porażkę: {record.error}")
         else:
             record.state = "succeeded"
@@ -673,7 +673,10 @@ async def init_jobs_table() -> None:
             record.finished_at = row["finished_at"]
             record.result = row["result"]
             record.error = row["error"]
-            if row["state"] == "succeeded":
+            # Starsze wiersze mogły zapisać porażkę zgłoszoną wynikiem jako
+            # 'succeeded' — takiego przebiegu nie liczymy jako sukcesu.
+            reported = row["result"] if isinstance(row["result"], dict) else {}
+            if row["state"] == "succeeded" and _reported_failure(reported) is None:
                 record.last_success_at = row["finished_at"]
 
         log_info(f"🗂️ Rejestr zadań gotowy ({len(_JOBS)} zadań, {len(rows)} wpisów historii).")

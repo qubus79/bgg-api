@@ -42,17 +42,21 @@ def _run(monkeypatch, outcomes):
     async def no_cache():
         return None
 
-    async def no_message(*_args, **_kwargs):
-        return None
+    messages.clear()
+
+    async def record_message(name, status, *_args, severity="success", **_kwargs):
+        messages.append((status, severity))
 
     monkeypatch.setattr(scraper, "AsyncSessionLocal", _Session)
     monkeypatch.setattr(scraper, "_make_client", _Client)
     monkeypatch.setattr(scraper, "BGGAuthSessionManager", lambda: None)
     monkeypatch.setattr(scraper, "build_hash_cache", no_cache)
     monkeypatch.setattr(scraper, "_sync_game_plays", fake_sync)
-    monkeypatch.setattr(scraper, "send_scrape_message", no_message)
+    monkeypatch.setattr(scraper, "send_scrape_message", record_message)
     return asyncio.run(scraper.update_bgg_plays_from_collection())
 
+
+messages = []
 
 ERROR = {"inserted": 0, "updated": 0, "errors": 1}
 OK = {"inserted": 2, "updated": 0, "skipped": 1}
@@ -64,6 +68,7 @@ def test_every_game_failed_reports_failure(monkeypatch):
     assert result["status"] == "failed"
     assert result["errors"] == 2
     assert "2" in result["error"]
+    assert messages == [("⚠️ FAILED", "error")]
 
 
 def test_some_games_failed_is_still_success(monkeypatch):
@@ -72,6 +77,7 @@ def test_some_games_failed_is_still_success(monkeypatch):
     assert "status" not in result
     assert result["errors"] == 1
     assert result["inserted"] == 2
+    assert messages == [("✅ SUCCESS", "success")]
 
 
 def test_no_games_is_not_a_failure(monkeypatch):
