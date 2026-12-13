@@ -62,10 +62,10 @@ def _run(monkeypatch, collection_xml, entries, ids):
     async def fake_entry(client, auth, bgg_id):
         return entries.get(bgg_id)
 
-    async def fake_persist(games_data, collection_ids=None, delete_ids=None):
+    async def fake_persist(games_data, collection_ids=None):
         persisted["games"] = {g["bgg_id"]: g for g in games_data}
-        persisted["delete"] = delete_ids
-        return 0, len(games_data), len(delete_ids or ()), [], [], []
+        persisted["collection_ids"] = collection_ids
+        return 0, len(games_data), 0, [], [], []
 
     monkeypatch.setattr(scraper, "fetch_xml", fake_fetch_xml)
     monkeypatch.setattr(scraper, "fetch_private_collection_entry", fake_entry)
@@ -100,11 +100,20 @@ def test_game_added_on_bgg_but_not_yet_in_xml_is_saved(monkeypatch):
     assert new["status_wishlist"] is True and new["status_wishlist_priority"] == 1
 
 
-def test_only_confirmed_removals_are_deleted(monkeypatch):
+def test_empty_private_entry_never_deletes(monkeypatch):
+    # Pusty wpis z prywatnego API nie usuwa gry — usuwa wyłącznie pełny sync.
     result, persisted = _run(monkeypatch, COLLECTION, {10: ARK_ENTRY, 20: {}, 40: None}, [10, 20, 40])
-    assert persisted["delete"] == {20}
-    assert result["removed"] == [20]
-    assert 40 not in persisted["games"]
+    assert persisted["collection_ids"] is None    # tryb bez usuwania
+    assert result["removed"] == []
+    assert result["skipped_removals"] == [20]
+    assert 20 not in persisted["games"] and 40 not in persisted["games"]
+
+
+def test_empty_private_entry_for_game_in_xml_is_left_alone(monkeypatch):
+    # Gra jest w publicznym XML, a prywatne API zwraca pustą listę.
+    result, persisted = _run(monkeypatch, COLLECTION, {10: {}}, [10])
+    assert result["removed"] == [] and result["skipped_removals"] == [10]
+    assert persisted["games"] == {}
 
 
 def test_bgg_error_never_deletes(monkeypatch):

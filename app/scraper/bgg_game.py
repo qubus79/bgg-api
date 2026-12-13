@@ -527,14 +527,15 @@ def _changed_fields(model: Any, data: Dict[str, Any]) -> List[str]:
 async def _persist_games(
     games_data: List[Dict[str, Any]],
     collection_ids: Optional[set[int]] = None,
-    delete_ids: Optional[set[int]] = None,
 ) -> tuple[int, int, int, List[str], List[str], List[str]]:
     """Zapis do bazy. „Zaktualizowana" liczy się tylko, gdy coś się zmieniło —
     sync przepisuje dane z kolekcji wszystkim grom, ale większość zostaje
     bez zmian.
 
-    Usuwamy: przy pełnej kolekcji (`collection_ids`) gry, których w niej nie
-    ma; przy synchronizacji wybranych gier — dokładnie `delete_ids`."""
+    Usuwamy WYŁĄCZNIE przy pełnej kolekcji (`collection_ids`, sprawdzonej
+    przez `bgg_collection_guard`) gry, których w niej nie ma. Inne ścieżki
+    (synchronizacja wybranych gier) niczego nie usuwają — `bgg_collection`
+    czyta też sleeves-api i kasuje koszulki gier, których w niej nie ma."""
 
     inserted = 0
     updated = 0
@@ -575,9 +576,7 @@ async def _persist_games(
                 inserted += 1
                 inserted_titles.append(title)
 
-        if delete_ids is not None:
-            to_delete = set(delete_ids)
-        elif collection_ids is not None:
+        if collection_ids is not None:
             result = await session.execute(select(BGGGame.bgg_id))
             to_delete = set(result.scalars().all()) - collection_ids
         else:
@@ -811,8 +810,10 @@ async def sync_collection_items(username: str, ids: List[int]) -> Dict[str, Any]
     - `thing&versions=1` — szczegóły gry i nazwa / języki wydania,
     - publiczne XML kolekcji (`collection&id=…`) — ocena, ranking, partie.
 
-    Grę usuwamy z bazy tylko, gdy prywatne API potwierdzi, że jej nie ma
-    w kolekcji. Zwraca zapisane gry (jak `/bgg_collection`) i id usuniętych.
+    Niczego nie usuwa: gdy prywatne API nie zna gry, zostaje ona w bazie,
+    a jej id trafia do `skipped_removals` — usunięcie zrobi pełny sync
+    kolekcji z bezpiecznikiem. Zwraca zapisane gry (jak `/bgg_collection`),
+    `removed` (zawsze puste, kontrakt aplikacji) i `skipped_removals`.
     """
     wanted = sorted({int(i) for i in ids if int(i) > 0})[:SYNC_ITEMS_MAX]
     if not wanted:
@@ -847,9 +848,14 @@ async def sync_collection_items(username: str, ids: List[int]) -> Dict[str, Any]
             bgg_id for bgg_id in wanted
             if entries[bgg_id] or (entries[bgg_id] is None and bgg_id in basics)
         ]
-        removed = {bgg_id for bgg_id in wanted if entries[bgg_id] == {}}
+        # Pusty wpis z prywatnego API ({}) nie usuwa gry: BGG potrafi go oddać
+        # także przy problemie z sesją. Usuwa wyłącznie pełny sync kolekcji
+        # (z bezpiecznikiem) — tu gra zostaje w bazie bez zmian.
+        skipped_removals = sorted(bgg_id for bgg_id in wanted if entries[bgg_id] == {})
+        for bgg_id in skipped_removals:
+            log_info(f"🛡️ {bgg_id}: prywatne API nie zna gry — usunięcie pominięte, zrobi je pełny sync")
         for bgg_id in wanted:
-            if bgg_id not in removed and bgg_id not in in_collection:
+            if bgg_id not in skipped_removals and bgg_id not in in_collection:
                 log_info(f"🛡️ {bgg_id}: nie wiadomo, czy jest w kolekcji — bez zmian w bazie")
 
         things: Dict[int, ET.Element] = {}
@@ -887,12 +893,11 @@ async def sync_collection_items(username: str, ids: List[int]) -> Dict[str, Any]
                 data.update(version_from_thing(thing, to_int(entry.get("versionid"))))
         games_data.append(data)
 
-    inserted, updated, deleted, inserted_titles, updated_titles, deleted_titles = await _persist_games(
-        games_data, delete_ids=removed
-    )
+    inserted, updated, _deleted, inserted_titles, updated_titles, _deleted_titles = await _persist_games(games_data)
     log_success(
-        f"🎯 Wybrane gry zsynchronizowane: dodane {inserted}, zmienione {updated}, usunięte {deleted}"
-        + (f" — {', '.join(inserted_titles + updated_titles + deleted_titles)}" if inserted + updated + deleted else "")
+        f"🎯 Wybrane gry zsynchronizowane: dodane {inserted}, zmienione {updated}, "
+        f"pominięte usunięcia {len(skipped_removals)}"
+        + (f" — {', '.join(inserted_titles + updated_titles)}" if inserted + updated else "")
     )
 
     saved = {data["bgg_id"] for data in games_data}
@@ -901,4 +906,5 @@ async def sync_collection_items(username: str, ids: List[int]) -> Dict[str, Any]
         async with AsyncSessionLocal() as session:
             result = await session.execute(select(BGGGame).where(BGGGame.bgg_id.in_(saved)))
             games = [row.__dict__ for row in result.scalars().all()]
-    return {"games": games, "removed": sorted(removed)}
+    # `removed` zostaje w kontrakcie (aplikacja go dekoduje), ale zawsze pusty.
+    return {"games": games, "removed": [], "skipped_removals": skipped_removals}

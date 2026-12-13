@@ -39,7 +39,8 @@ class SyncItemsRequest(BaseModel):
 @router.post("/sync_items")
 async def sync_items(request: SyncItemsRequest):
     """Synchronizacja wybranych gier z BGG — od razu, bez czekania na pełny
-    sync kolekcji. Zwraca zapisane gry i id usuniętych z kolekcji."""
+    sync kolekcji. Zwraca zapisane gry; niczego nie usuwa (`removed` zawsze
+    puste, `skipped_removals` — gry, których prywatne API BGG nie znało)."""
     return await bgg_game.sync_items(request.ids)
 
 @router.get("/purchases")

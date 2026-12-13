@@ -82,7 +82,7 @@ def _run_collection(monkeypatch, collection_xml, known, private):
     async def fake_private(_client, _auth, bgg_id):
         return private.get(bgg_id)
 
-    async def fake_persist(games_data, collection_ids=None, delete_ids=None):
+    async def fake_persist(games_data, collection_ids=None):
         persisted["games"] = {g["bgg_id"]: g for g in games_data}
         persisted["collection_ids"] = collection_ids
         return 0, 0, 0, [], [], []
@@ -160,7 +160,7 @@ def test_sync_items_unknown_private_entry_keeps_old_date(monkeypatch):
     async def unknown_entry(_client, _auth, _bgg_id):
         return None   # błąd prywatnego API
 
-    async def fake_persist(games_data, collection_ids=None, delete_ids=None):
+    async def fake_persist(games_data, collection_ids=None):
         persisted["games"] = {g["bgg_id"]: g for g in games_data}
         return 0, 0, 0, [], [], []
 
@@ -310,3 +310,46 @@ def test_play_hash_not_saved_when_commit_fails(monkeypatch):
             None, None, asyncio.Semaphore(1), 1, 1, 10, "Gra", cache,
         ))
     assert cache.set == []
+
+
+# --- Zapis gier bez pełnej listy nigdy nie usuwa (008) ------------------------------
+
+class _RecordingSession:
+    statements = []
+
+    async def execute(self, statement, *_args, **_kwargs):
+        _RecordingSession.statements.append(statement)
+
+        class _Result:
+            def scalars(self):
+                class _Scalars:
+                    def all(self):
+                        return []
+                return _Scalars()
+
+            def all(self):
+                return []
+        return _Result()
+
+    def add(self, _obj):
+        return None
+
+    async def commit(self):
+        return None
+
+    async def close(self):
+        return None
+
+
+def test_persist_games_without_full_list_never_deletes(monkeypatch):
+    from sqlalchemy.sql.dml import Delete
+
+    async def nothing(*_args, **_kwargs):
+        return None
+
+    _RecordingSession.statements = []
+    monkeypatch.setattr(game_scraper, "AsyncSessionLocal", _RecordingSession)
+    monkeypatch.setattr(game_scraper.changes_api, "forget_removed", nothing)
+    asyncio.run(game_scraper._persist_games([{"bgg_id": 1, "title": "Gra 1"}]))
+
+    assert not any(isinstance(s, Delete) for s in _RecordingSession.statements)
