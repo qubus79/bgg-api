@@ -34,7 +34,7 @@ from sqlalchemy import text
 
 from app.database import AsyncSessionLocal
 from app.utils.logging import log_error, log_info
-from app.utils.telegram_notify import SERVICE_NAME, send_scrape_message
+from app.utils.telegram_notify import SERVICE_NAME, send_scrape_message, send_text_message
 
 # Strefa ma znaczenie: podsumowanie idzie o 23:00 czasu polskiego, a doba musi
 # się kończyć tam, gdzie kończy się dzień użytkownika, nie w UTC.
@@ -319,6 +319,7 @@ async def run_daily_summary(ctx=None) -> Dict[str, Any]:
     names: Dict[str, Tuple[str, bool]] = dict(SUMMARY_JOBS)
 
     sent = 0
+    undelivered: List[str] = []
     for job, (label, expect_daily) in names.items():
         job_runs = by_job.get(job, [])
 
@@ -328,19 +329,22 @@ async def run_daily_summary(ctx=None) -> Dict[str, Any]:
             # nie dostaje wiadomości.
             if not expect_daily:
                 continue
-            await send_scrape_message(
+            delivered = await send_scrape_message(
                 label, "⚠️ BRAK PRZEBIEGÓW", since, until, {}, {},
                 notes="Zadanie nie uruchomiło się ani razu w ciągu doby.",
                 severity="summary",
             )
-            sent += 1
+            if delivered is False:
+                undelivered.append(job)
+            else:
+                sent += 1
             continue
 
         real = [r for r in job_runs if not _is_restart(r)]
         failed = sum(1 for r in real if r.get("state") == "failed")
         stats = _stats_block(_sum_flow(real), _last_stock(real), failed)
 
-        await send_scrape_message(
+        delivered = await send_scrape_message(
             label,
             "📊 PODSUMOWANIE DNIA" if not failed else "📊 PODSUMOWANIE DNIA (z błędami)",
             since,
@@ -350,9 +354,27 @@ async def run_daily_summary(ctx=None) -> Dict[str, Any]:
             notes=build_note(job_runs),
             severity="summary",
         )
-        sent += 1
+        # Tylko jawne False to nieudana wysyłka (None = brak informacji).
+        if delivered is False:
+            undelivered.append(job)
+        else:
+            sent += 1
 
     log_info(f"📊 {SERVICE_NAME}: wysłano {sent} podsumowań dnia.")
+    if undelivered:
+        # Status failed → zadanie w /jobs jako nieudane, a blokada powtórzeń
+        # (już wysłane = udany przebieg) nie zablokuje ponownej próby.
+        error = f"Telegram nie przyjął podsumowania: {', '.join(undelivered)}"
+        # Własna, prosta wiadomość o porażce (ogólnej _runner już nie wysyła).
+        # Gdy Telegram nie działa wcale, i ona przepadnie — zostaje log i /jobs.
+        await send_text_message(f"❌ {SERVICE_NAME} — podsumowanie dnia niepełne. {error}")
+        return {
+            "status": "failed",
+            "error": error,
+            "messages": sent,
+            "undelivered": len(undelivered),
+            "jobs": len(names),
+        }
     return {"status": "ok", "messages": sent, "jobs": len(names)}
 
 

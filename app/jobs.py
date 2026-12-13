@@ -372,6 +372,7 @@ def _reported_failure(result: dict) -> str | None:
 async def _runner(name: str, record: JobRecord, kwargs: dict) -> None:
     ctx = JobContext(record)
     flusher = asyncio.create_task(_flush_loop(record))
+    reported_error: str | None = None
     try:
         async with record.lock:
             ctx.set_stage("starting")
@@ -385,7 +386,8 @@ async def _runner(name: str, record: JobRecord, kwargs: dict) -> None:
         reported_error = _reported_failure(record.result)
         if reported_error is not None:
             # Funkcja złapała błąd sama i zwróciła wynik zamiast rzucić — to
-            # nadal porażka: bez zmiany last_success_at, z powiadomieniem.
+            # nadal porażka: bez zmiany last_success_at. Powiadomienie wysłało
+            # samo zadanie, więc ogólnego o awarii już nie dokładamy.
             record.state = "failed"
             record.error = reported_error
             record.stage = "done"
@@ -412,7 +414,7 @@ async def _runner(name: str, record: JobRecord, kwargs: dict) -> None:
         record.dirty = True
         flusher.cancel()
         await _flush(record)
-        if record.state == "failed":
+        if record.state == "failed" and reported_error is None:
             await _notify_failure(record)
         await _prune(name)
 
@@ -654,6 +656,23 @@ async def init_jobs_table() -> None:
                 )
             ).mappings().all()
 
+            # Ostatni UDANY przebieg każdego zadania — osobno, bo najnowszy
+            # wiersz bywa nieudany. Starsze wiersze mogły zapisać porażkę
+            # zgłoszoną wynikiem jako 'succeeded' — tych nie liczymy.
+            success_rows = (
+                await session.execute(
+                    text(
+                        "SELECT DISTINCT ON (job) job, finished_at FROM job_runs "
+                        "WHERE job = ANY(:jobs) AND coalesce(service, :service) = :service "
+                        "  AND state = 'succeeded' AND finished_at IS NOT NULL "
+                        "  AND lower(coalesce(result->>'status', '')) <> ALL(:failed) "
+                        "ORDER BY job, finished_at DESC"
+                    ),
+                    {"jobs": known, "service": SERVICE_NAME, "failed": list(_FAILED_STATUSES)},
+                )
+            ).mappings().all()
+        last_success = {row["job"]: row["finished_at"] for row in success_rows}
+
         for row in rows:
             record = _JOBS.get(row["job"])
             if record is None:
@@ -673,11 +692,7 @@ async def init_jobs_table() -> None:
             record.finished_at = row["finished_at"]
             record.result = row["result"]
             record.error = row["error"]
-            # Starsze wiersze mogły zapisać porażkę zgłoszoną wynikiem jako
-            # 'succeeded' — takiego przebiegu nie liczymy jako sukcesu.
-            reported = row["result"] if isinstance(row["result"], dict) else {}
-            if row["state"] == "succeeded" and _reported_failure(reported) is None:
-                record.last_success_at = row["finished_at"]
+            record.last_success_at = last_success.get(row["job"])
 
         log_info(f"🗂️ Rejestr zadań gotowy ({len(_JOBS)} zadań, {len(rows)} wpisów historii).")
     except Exception as exc:  # noqa: BLE001 — brak trwałości nie może zablokować startu API

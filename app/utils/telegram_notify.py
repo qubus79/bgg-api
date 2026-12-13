@@ -120,13 +120,14 @@ async def send_scrape_message(
     notes: Optional[str] = None,
     *,
     severity: str = "success",
-) -> None:
+) -> bool:
+    """Zwraca False tylko przy nieudanej wysyłce (jak `send_text_message`)."""
     # Sukcesy milczą, chyba że ktoś jawnie je włączy. „error" i „summary"
     # przechodzą zawsze.
     if severity == "success" and not NOTIFY_SUCCESS:
-        return
+        return True
     if not BOT_TOKEN or not CHAT_ID:
-        return
+        return True
 
     duration = end_time - start_time
     clean_duration = str(duration).split(".")[0]
@@ -155,18 +156,22 @@ async def send_scrape_message(
         if list_block:
             lines.append(list_block)
 
-    await send_text_message("\n".join(filter(None, lines)))
+    return await send_text_message("\n".join(filter(None, lines)))
 
 
-async def send_text_message(text: str) -> None:
+async def send_text_message(text: str) -> bool:
     """Jedyne miejsce, przez które idzie ruch do Telegrama.
 
     Dotąd każda wysyłka budowała własnego klienta bez timeoutu i połykała
     odpowiedź, więc odrzucona wiadomość (najczęściej zepsuty Markdown w tytule
     gry) ginęła bez śladu.
+
+    Zwraca False, gdy wysyłka się nie udała (błąd sieci, odmowa Telegrama) —
+    bez wyjątku, żeby nie wywracać zadania, które tylko powiadamia. True także
+    wtedy, gdy Telegram nie jest skonfigurowany (to wybór, nie awaria).
     """
     if not BOT_TOKEN or not CHAT_ID:
-        return
+        return True
 
     if len(text) > TELEGRAM_LIMIT:
         text = text[: TELEGRAM_LIMIT - 24].rstrip() + "\n\n… (ucięte)"
@@ -179,13 +184,15 @@ async def send_text_message(text: str) -> None:
             response = await client.post(url, json=payload)
     except httpx.HTTPError as exc:
         log_error(f"⚠️ Telegram — wysyłka nieudana: {exc}")
-        return
+        return False
 
     if response.status_code >= 400:
         log_error(
             f"⚠️ Telegram odrzucił wiadomość ({response.status_code}): "
             f"{response.text[:200]}"
         )
+        return False
+    return True
 
 
 async def send_job_failure(
@@ -195,7 +202,7 @@ async def send_job_failure(
     trigger: str,
     started_at: Optional[datetime] = None,
     finished_at: Optional[datetime] = None,
-) -> None:
+) -> bool:
     """Powiadomienie o nieudanym zadaniu — jedno na każdą awarię, bez dławienia."""
     when = finished_at or datetime.utcnow()
 
@@ -212,4 +219,4 @@ async def send_job_failure(
     safe_error = (error or "brak szczegółów").replace("`", "'")
     lines.extend(["", f"```\n{safe_error[:600]}\n```"])
 
-    await send_text_message("\n".join(lines))
+    return await send_text_message("\n".join(lines))

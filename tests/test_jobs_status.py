@@ -65,7 +65,8 @@ def test_reported_failure_marks_job_failed(run_job):
     assert record.last_success_at == LAST_SUCCESS
     assert record.error == "job reported status=failed"
     assert record.result == {"status": "failed"}
-    assert notified == ["job reported status=failed"]
+    # Zadanie samo wysłało swoją wiadomość — ogólnej o awarii już nie ma.
+    assert notified == []
     assert record.stage == "done"
 
 
@@ -124,6 +125,17 @@ def test_exception_still_fails(run_job):
     assert notified == ["RuntimeError: connection is closed"]
 
 
+def test_cancel_still_notifies(run_job):
+    async def fn():
+        raise asyncio.CancelledError()
+
+    record, notified = run_job(fn)
+
+    assert record.state == "failed"
+    assert record.error == "cancelled"
+    assert notified == ["cancelled"]
+
+
 def test_run_foreground_returns_reported_result(monkeypatch, run_job):
     """Stare synchroniczne endpointy oddają wynik funkcji jak dotąd."""
     async def no_flush(record):
@@ -161,7 +173,11 @@ class _Rows:
 
 
 class _RestoreSession:
+    """Najnowszy wiersz zadania i — osobnym zapytaniem — ostatni udany."""
+
     rows = []
+    success_rows = []
+    queries = []
 
     async def __aenter__(self):
         return self
@@ -169,48 +185,73 @@ class _RestoreSession:
     async def __aexit__(self, *_exc):
         return False
 
-    async def execute(self, *_args, **_kwargs):
+    async def execute(self, statement, params=None):
+        sql = str(statement)
+        self.queries.append((sql, params))
+        if "state = 'succeeded'" in sql:
+            return _Rows(self.success_rows)
         return _Rows(self.rows)
 
     async def commit(self):
         return None
 
 
+LATEST = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
+OLDER_SUCCESS = datetime(2026, 12, 12, 22, 0, tzinfo=timezone.utc)
+
+
 def _row(state, result):
-    finished = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
     return {
         "job": "test_restore", "run_id": "r1", "state": state, "trigger": "schedule",
         "stage": "done", "stage_detail": None, "stage_index": None, "stage_count": None,
         "progress_current": None, "progress_total": None, "progress_unit": None,
-        "counters": {}, "started_at": finished, "finished_at": finished,
+        "counters": {}, "started_at": LATEST, "finished_at": LATEST,
         "result": result, "error": None,
     }
 
 
-@pytest.mark.parametrize(
-    "state, result, counted",
-    [
-        ("succeeded", {"status": "done"}, True),
-        # Wiersz sprzed poprawki: porażka zgłoszona wynikiem zapisana jako sukces.
-        ("succeeded", {"status": "failed"}, False),
-        ("failed", None, False),
-    ],
-)
-def test_restore_counts_only_real_successes(monkeypatch, state, result, counted):
+def _restore(monkeypatch, latest, success_rows):
     async def fn():
         return None
 
     jobs.register("test_restore", fn)
-    _RestoreSession.rows = [_row(state, result)]
+    _RestoreSession.rows = [latest]
+    _RestoreSession.success_rows = success_rows
+    _RestoreSession.queries = []
     monkeypatch.setattr(jobs, "AsyncSessionLocal", _RestoreSession)
     try:
         asyncio.run(jobs.init_jobs_table())
-        record = jobs._JOBS["test_restore"]
-        assert record.state == state
-        assert (record.last_success_at is not None) is counted
+        return jobs._JOBS["test_restore"]
     finally:
         jobs._JOBS.pop("test_restore", None)
         jobs._FUNCS.pop("test_restore", None)
+
+
+def test_restore_takes_last_success_from_separate_query(monkeypatch):
+    """Najnowszy przebieg nieudany — last_success_at z ostatniego udanego."""
+    record = _restore(
+        monkeypatch,
+        _row("failed", None),
+        [{"job": "test_restore", "finished_at": OLDER_SUCCESS}],
+    )
+
+    assert record.state == "failed"
+    assert record.last_success_at == OLDER_SUCCESS
+
+
+def test_restore_without_any_success(monkeypatch):
+    record = _restore(monkeypatch, _row("failed", None), [])
+
+    assert record.last_success_at is None
+
+
+def test_restore_success_query_skips_reported_failures(monkeypatch):
+    """Zapytanie o sukces pomija wiersze 'succeeded' z porażką w wyniku."""
+    _restore(monkeypatch, _row("succeeded", {"status": "done"}), [])
+
+    sql, params = next(q for q in _RestoreSession.queries if "state = 'succeeded'" in q[0])
+    assert "result->>'status'" in sql
+    assert sorted(params["failed"]) == ["error", "failed"]
 
 
 def test_engine_pings_pooled_connections():
