@@ -264,7 +264,12 @@ Telegram notifications:
 - A job fails when it raises OR returns a dict with `status` "failed"/"error"
   (`_runner` in app/jobs.py): state "failed", error from `result["error"]`/`["note"]`,
   last_success_at untouched, result kept. A job that catches its own errors must return
-  such a status, or /jobs shows "succeeded" (plays in `game` mode: failed when every game failed).
+  such a status, or /jobs shows "succeeded".
+- Partial failures: a job that catches per-item errors fails (`status: "failed"` + `error`)
+  only when EVERY processed item failed (and there was at least one); then its own Telegram
+  message has a "⚠️ FAILED" header and `severity="error"`. Here: plays in `game` mode (games)
+  and hotness games (per-game details). Collection private data per game is an add-on, not an
+  item: game rows are saved from the public collection either way.
 - app/jobs.py and app/utils/daily_summary.py are shared copies kept byte-identical
   across games-api / bgg-api / sleeves-api (except SUMMARY_JOBS); change them in one
   repo and copy the file to the others.

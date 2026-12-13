@@ -13,7 +13,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 async def update_hot_games(ctx=jobs.NULL_CTX):
     log_info("🔄 Aktualizacja listy hot games z BGG")
-    games_data = await fetch_bgg_hotness_games(ctx=ctx)
+    games_data, detail_errors = await fetch_bgg_hotness_games(ctx=ctx)
     ctx.set_stage("db_sync", total=len(games_data), unit="games", index=3, count=3)
     ctx.set_progress(len(games_data))
 
@@ -23,7 +23,12 @@ async def update_hot_games(ctx=jobs.NULL_CTX):
         await session.commit()
 
     log_success(f"✅ Hotness games zapisane: {len(games_data)} gier")
-    return {"status": "done", "total": len(games_data)}
+    result = {"status": "done", "total": len(games_data), "errors": detail_errors}
+    if games_data and detail_errors >= len(games_data):
+        # Wiadomość o porażce wysłał już scraper (nagłówek „FAILED").
+        result["status"] = "failed"
+        result["error"] = f"Szczegóły nie pobrały się dla żadnej z {len(games_data)} gier"
+    return result
 
 
 async def get_hot_games():

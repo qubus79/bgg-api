@@ -7,7 +7,7 @@ import asyncio
 import httpx
 import xml.etree.ElementTree as ET
 from datetime import datetime
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 
 from app.database import AsyncSessionLocal  # pomocnicze, jeżeli kiedyś zapiszesz dane do DB
 from app.models.bgg_hotness import BGGHotGame, BGGHotPerson
@@ -196,8 +196,10 @@ async def _build_hot_game_payload(
     idx: int,
     total: int,
     base_game: Dict[str, Any],
-) -> Dict[str, Any]:
+) -> Tuple[Dict[str, Any], bool]:
+    """Gra uzupełniona o szczegóły i czy pobranie szczegółów się udało."""
     bgg_id = base_game["bgg_id"]
+    ok = True
     detail_url = THING_URL_TMPL.format(bgg_id=bgg_id)
     async with sem:
         log_info(f"[{idx}/{total}] 🔥 {base_game.get('name')} (rank {base_game.get('rank')})")
@@ -207,13 +209,15 @@ async def _build_hot_game_payload(
             if detail_item is not None:
                 base_game.update(extract_hot_game_details(detail_item))
         except Exception as exc:
+            ok = False
             log_warning(f"⚠️ Szczegóły gry {bgg_id} nie zostały pobrane: {exc}")
 
     await asyncio.sleep(HOTNESS_DETAIL_PAUSE_SECONDS)
-    return base_game
+    return base_game, ok
 
 
-async def fetch_bgg_hotness_games(ctx=None) -> List[Dict[str, Any]]:
+async def fetch_bgg_hotness_games(ctx=None) -> Tuple[List[Dict[str, Any]], int]:
+    """Lista hot games i liczba gier, dla których szczegóły się nie pobrały."""
     if ctx is None:
         from app import jobs
         ctx = jobs.NULL_CTX
@@ -233,18 +237,21 @@ async def fetch_bgg_hotness_games(ctx=None) -> List[Dict[str, Any]]:
             # raportujemy każdą grę osobno.
             ctx.set_stage("fetch_details", total=len(base_games), unit="games", index=2, count=3)
 
-            async def _tracked(idx: int, game: Dict[str, Any]) -> Dict[str, Any]:
-                result = await _build_hot_game_payload(client, sem, idx, len(base_games), game)
+            async def _tracked(idx: int, game: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+                result, ok = await _build_hot_game_payload(client, sem, idx, len(base_games), game)
                 ctx.bump()
                 ctx.set_detail(str(result.get("name") or result.get("title") or ""))
-                return result
+                return result, ok
 
             tasks = [
                 _tracked(idx, game)
                 for idx, game in enumerate(base_games, start=1)
             ]
 
-            games = await asyncio.gather(*tasks)
+            outcomes = await asyncio.gather(*tasks)
+            games = [game for game, _ok in outcomes]
+            detail_errors = sum(1 for _game, ok in outcomes if not ok)
+            ctx.set_counters(errors=detail_errors)
             log_success(f"🎲 Zakończono przetwarzanie {len(games)} hotness gier")
             top_games: List[str] = [str(game.get("name") or game.get("title") or "Untitled") for game in games[:10]]
             top_game_note = None
@@ -256,11 +263,24 @@ async def fetch_bgg_hotness_games(ctx=None) -> List[Dict[str, Any]]:
                 top_game_note = f"🏅 {head_title} utrzymuje pozycję ({rank_text})"
             details = {"Top games": top_games}
             stats = {"Hot games": len(games)}
+            if detail_errors:
+                stats["Details not fetched"] = detail_errors
+            # Błąd szczegółów jednej gry nie przerywa reszty. Gdy padły
+            # WSZYSTKIE, to porażka zadania (np. BGG niedostępne) — ta wiadomość
+            # jest wtedy jedyną o awarii, więc ma nagłówek porażki.
+            all_failed = bool(games) and detail_errors >= len(games)
             end_time = datetime.utcnow()
             await send_scrape_message(
-                "BGG hotness games", "✅ SUCCESS", start_time, end_time, stats, details, notes=top_game_note
+                "BGG hotness games",
+                "⚠️ FAILED" if all_failed else "✅ SUCCESS",
+                start_time,
+                end_time,
+                stats,
+                details,
+                notes=top_game_note,
+                severity="error" if all_failed else "success",
             )
-            return games
+            return games, detail_errors
     # Błąd musi POLECIEĆ dalej, a nie skończyć się pustą listą: `update_hot_games`
     # kasuje tabelę przed zapisem, więc zwrócenie [] przy awarii BGG czyściło dane
     # i zapisywało zadanie jako udane.
