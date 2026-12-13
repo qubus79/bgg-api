@@ -222,6 +222,8 @@ Naming:
 Async patterns:
 - Use async functions end-to-end (FastAPI, SQLAlchemy async sessions).
 - Use `AsyncSessionLocal()` context managers for DB access.
+- The only engine/pool is `app/database.py`; it uses `pool_pre_ping=True`, so connections
+  left dead by a Postgres restart on Railway are replaced instead of failing the first query.
 - Ensure commits are explicit after DB writes.
 
 Database access:
@@ -259,6 +261,10 @@ Telegram notifications:
   with no throttling. TELEGRAM_NOTIFY_SUCCESS=true restores the old behaviour.
 - Every job failure is notified from a single place: _notify_failure in app/jobs.py,
   covering scheduled and manual runs alike.
+- A job fails when it raises OR returns a dict with `status` "failed"/"error"
+  (`_runner` in app/jobs.py): state "failed", error from `result["error"]`/`["note"]`,
+  last_success_at untouched, result kept. A job that catches its own errors must return
+  such a status, or /jobs shows "succeeded" (plays in `game` mode: failed when every game failed).
 - app/jobs.py and app/utils/daily_summary.py are shared copies kept byte-identical
   across games-api / bgg-api / sleeves-api (except SUMMARY_JOBS); change them in one
   repo and copy the file to the others.

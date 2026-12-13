@@ -339,6 +339,9 @@ async def run_foreground(name: str, trigger: str = "manual", **kwargs: Any) -> d
         await asyncio.shield(record.task)
     if record.state == "succeeded":
         return record.result or {"status": "ok"}
+    if record.result is not None:
+        # Porażka zgłoszona w wyniku — stare endpointy oddają go jak dotąd.
+        return record.result
     return {"status": "failed", "error": record.error}
 
 
@@ -354,6 +357,19 @@ async def request_cancel(name: str) -> JobRecord:
     return record
 
 
+FAILED_RESULT_STATUSES = ("failed", "error")
+
+
+def _reported_failure(result: dict) -> str | None:
+    """Opis porażki zgłoszonej w wyniku (`status` = failed/error), inaczej None."""
+    if str(result.get("status") or "").lower() not in FAILED_RESULT_STATUSES:
+        return None
+    for key in ("error", "note"):
+        if result.get(key):
+            return str(result[key])
+    return "job reported status=failed"
+
+
 async def _runner(name: str, record: JobRecord, kwargs: dict) -> None:
     ctx = JobContext(record)
     flusher = asyncio.create_task(_flush_loop(record))
@@ -367,13 +383,22 @@ async def _runner(name: str, record: JobRecord, kwargs: dict) -> None:
             record.result = {"result": str(result)}
         else:
             record.result = {"status": "ok"}
-        record.state = "succeeded"
-        record.last_success_at = _utcnow()
-        record.stage = "done"
-        record.stage_detail = None
-        if record.total:
-            record.current = record.total   # domknij pasek na 100%
-        log_info(f"✅ Job '{name}' zakończony: {record.result}")
+        reported_error = _reported_failure(record.result)
+        if reported_error is not None:
+            # Funkcja złapała błąd sama i zwróciła go w wyniku. To porażka tak
+            # samo jak wyjątek: bez tego /jobs pokazywał „succeeded" i przestawiał
+            # last_success_at, choć dane się nie odświeżyły.
+            record.state = "failed"
+            record.error = reported_error
+            log_error(f"❌ Job '{name}' zgłosił porażkę: {record.error}")
+        else:
+            record.state = "succeeded"
+            record.last_success_at = _utcnow()
+            record.stage = "done"
+            record.stage_detail = None
+            if record.total:
+                record.current = record.total   # domknij pasek na 100%
+            log_info(f"✅ Job '{name}' zakończony: {record.result}")
     except asyncio.CancelledError:
         record.state = "failed"
         record.error = "cancelled"

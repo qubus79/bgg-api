@@ -239,11 +239,11 @@ async def _sync_game_plays(
         except httpx.HTTPStatusError as e:
             log_info(f"⚠️ Plays HTTP error for bgg_id={bgg_id}: {e.response.status_code}")
             await asyncio.sleep(DEFAULT_DELAY_SECONDS * 2)
-            return {"inserted": 0, "updated": 0}
+            return {"inserted": 0, "updated": 0, "errors": 1}
         except Exception as e:
             log_info(f"⚠️ Plays error for bgg_id={bgg_id}: {type(e).__name__}: {e}")
             await asyncio.sleep(DEFAULT_DELAY_SECONDS * 2)
-            return {"inserted": 0, "updated": 0}
+            return {"inserted": 0, "updated": 0, "errors": 1}
 
         if not plays:
             await asyncio.sleep(DEFAULT_DELAY_SECONDS)
@@ -303,6 +303,7 @@ async def update_bgg_plays_from_collection(ctx=None) -> Dict[str, Any]:
     inserted_total = 0
     updated_total = 0
     skipped_total = 0
+    errors_total = 0
     inserted_titles: List[str] = []
     updated_titles: List[str] = []
     skipped_titles: List[str] = []
@@ -366,6 +367,7 @@ async def update_bgg_plays_from_collection(ctx=None) -> Dict[str, Any]:
             inserted_total += result.get("inserted", 0)
             updated_total += result.get("updated", 0)
             skipped_total += result.get("skipped", 0)
+            errors_total += result.get("errors", 0)
             inserted_titles.extend(result.get("inserted_titles", []))
             updated_titles.extend(result.get("updated_titles", []))
             skipped_titles.extend(result.get("skipped_titles", []))
@@ -388,10 +390,18 @@ async def update_bgg_plays_from_collection(ctx=None) -> Dict[str, Any]:
         "Updated plays": updated_titles,
     }
     await send_scrape_message("BGG plays sync", "✅ SUCCESS", start_time, end_time, stats, details)
-    return {
+    result = {
         "games": games_total,
         "skipped_games": unplayed,
         "inserted": inserted_total,
         "updated": updated_total,
         "skipped": skipped_total,
+        "errors": errors_total,
     }
+    # Błąd pojedynczej gry jest łapany, żeby jedna gra nie przerwała reszty.
+    # Gdy jednak padły WSZYSTKIE, nic się nie odświeżyło — to porażka zadania,
+    # a nie sukces z zerami (np. BGG niedostępne).
+    if games_total and errors_total >= games_total:
+        result["status"] = "failed"
+        result["error"] = f"Pobieranie plays nie powiodło się dla żadnej z {games_total} gier"
+    return result
