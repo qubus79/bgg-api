@@ -73,50 +73,102 @@ def test_no_details_failed(monkeypatch):
 
 
 class _Session:
+    writes = []
+
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, *_exc):
         return False
 
-    def add_all(self, _rows):
-        return None
+    def add_all(self, rows):
+        _Session.writes.append(("add", len(rows)))
 
     async def commit(self):
-        return None
+        _Session.writes.append(("commit",))
+
+
+async def _clear(_session):
+    _Session.writes.append(("clear",))
+
+
+def _patch_task(monkeypatch):
+    _Session.writes = []
+    monkeypatch.setattr(task, "AsyncSessionLocal", _Session)
+    monkeypatch.setattr(task, "clear_hot_games", _clear)
+    monkeypatch.setattr(task, "clear_hot_persons", _clear)
+    monkeypatch.setattr(task, "BGGHotGame", lambda **kw: kw)
+    monkeypatch.setattr(task, "BGGHotPerson", lambda **kw: kw)
 
 
 def _update(monkeypatch, games, errors):
     async def fake_fetch(ctx=None):
         return games, errors
 
-    async def no_clear(_session):
-        return None
-
+    _patch_task(monkeypatch)
     monkeypatch.setattr(task, "fetch_bgg_hotness_games", fake_fetch)
-    monkeypatch.setattr(task, "AsyncSessionLocal", _Session)
-    monkeypatch.setattr(task, "clear_hot_games", no_clear)
-    monkeypatch.setattr(task, "BGGHotGame", lambda **kw: kw)
     return asyncio.run(task.update_hot_games())
 
 
 GAMES = [{"bgg_id": 1, "name": "Gra 1"}, {"bgg_id": 2, "name": "Gra 2"}]
 
 
-def test_task_reports_failure_when_all_details_failed(monkeypatch):
+def test_all_details_failed_leaves_table_untouched(monkeypatch):
     result = _update(monkeypatch, GAMES, 2)
 
     assert result["status"] == "failed"
-    assert "2" in result["error"]
+    assert "2" in result["error"] and "baza bez zmian" in result["error"]
+    assert _Session.writes == []
 
 
-def test_task_succeeds_when_some_details_failed(monkeypatch):
+def test_empty_hot_list_leaves_table_untouched(monkeypatch):
+    result = _update(monkeypatch, [], 0)
+
+    assert result["status"] == "failed"
+    assert _Session.writes == []
+
+
+def test_some_details_failed_replaces_table(monkeypatch):
     result = _update(monkeypatch, GAMES, 1)
 
     assert result == {"status": "done", "total": 2, "errors": 1}
+    assert _Session.writes == [("clear",), ("add", 2), ("commit",)]
 
 
-def test_task_empty_list_is_not_a_failure(monkeypatch):
-    result = _update(monkeypatch, [], 0)
+def _update_persons(monkeypatch, persons):
+    async def fake_fetch(ctx=None):
+        return persons
+
+    _patch_task(monkeypatch)
+    monkeypatch.setattr(task, "fetch_bgg_hotness_persons", fake_fetch)
+    return asyncio.run(task.update_hot_persons())
+
+
+def test_empty_persons_list_leaves_table_untouched(monkeypatch):
+    result = _update_persons(monkeypatch, [])
+
+    assert result["status"] == "failed"
+    assert _Session.writes == []
+
+
+def test_persons_list_replaces_table(monkeypatch):
+    result = _update_persons(monkeypatch, [{"bgg_id": 7, "name": "Osoba"}])
 
     assert result["status"] == "done"
+    assert _Session.writes == [("clear",), ("add", 1), ("commit",)]
+
+
+def test_empty_persons_response_sends_failure_message(monkeypatch):
+    messages = []
+
+    async def fake_fetch_xml(_client, _url):
+        return ET.fromstring("<items></items>")
+
+    async def record_message(_name, status, *_args, severity="success", **_kwargs):
+        messages.append((status, severity))
+
+    monkeypatch.setattr(scraper, "fetch_xml", fake_fetch_xml)
+    monkeypatch.setattr(scraper, "_make_client", _Client)
+    monkeypatch.setattr(scraper, "send_scrape_message", record_message)
+    assert asyncio.run(scraper.fetch_bgg_hotness_persons()) == []
+    assert messages == [("⚠️ FAILED", "error")]

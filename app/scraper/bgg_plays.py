@@ -143,10 +143,18 @@ def _play_to_model_data(play: Dict[str, Any]) -> Dict[str, Any]:
 # DATA PERSISTENCE
 # =============================================================================
 
-async def upsert_play(session, data: Dict[str, Any], hash_cache: BGGHashCache | None) -> str:
+async def upsert_play(
+    session,
+    data: Dict[str, Any],
+    hash_cache: BGGHashCache | None,
+    pending_hashes: Dict[int, str] | None = None,
+) -> str:
     """
-    Upsert by unique play_id.
-    Returns True if inserted, False if updated.
+    Upsert by unique play_id. Zwraca "inserted" / "updated" / "skipped".
+
+    Hash trafia do `pending_hashes`, a wywołujący zapisuje go do Redis dopiero
+    PO commicie — zapisany wcześniej, przy nieudanym commicie oznaczałby
+    „już zapisane" i zmiana rozgrywki byłaby pomijana.
     """
     play_id = data.get("play_id")
     if not play_id:
@@ -169,13 +177,13 @@ async def upsert_play(session, data: Dict[str, Any], hash_cache: BGGHashCache | 
             if k in ("id",):
                 continue
             setattr(existing, k, v)
-        if hash_cache and payload_hash:
-            await hash_cache.set_hash("play", play_id, payload_hash)
+        if pending_hashes is not None and payload_hash:
+            pending_hashes[play_id] = payload_hash
         return "updated"
 
     session.add(BGGPlay(**data))
-    if hash_cache and payload_hash:
-        await hash_cache.set_hash("play", play_id, payload_hash)
+    if pending_hashes is not None and payload_hash:
+        pending_hashes[play_id] = payload_hash
     return "inserted"
 
 
@@ -249,6 +257,7 @@ async def _sync_game_plays(
             await asyncio.sleep(DEFAULT_DELAY_SECONDS)
             return {"inserted": 0, "updated": 0}
 
+        pending_hashes: Dict[int, str] = {}
         session = AsyncSessionLocal()
         session = cast(AsyncSession, session)
         try:
@@ -256,7 +265,7 @@ async def _sync_game_plays(
                 for p in plays:
                     data = _play_to_model_data(p)
                     data["object_id"] = bgg_id
-                    result = await upsert_play(session, data, hash_cache)
+                    result = await upsert_play(session, data, hash_cache, pending_hashes)
                     if result == "inserted":
                         inserted += 1
                     elif result == "updated":
@@ -265,6 +274,11 @@ async def _sync_game_plays(
                         skipped += 1
         finally:
             await session.close()
+
+        # Transakcja zatwierdzona (wyjątek przerwałby wyżej) — dopiero teraz hashe.
+        if hash_cache:
+            for play_id, payload_hash in pending_hashes.items():
+                await hash_cache.set_hash("play", play_id, payload_hash)
 
         # Tytuł raz na grę, nie raz na rozgrywkę. Dotąd gra z pięćdziesięcioma
         # partiami wpisywała się do listy pięćdziesiąt razy i wypychała z niej

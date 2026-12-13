@@ -1,10 +1,10 @@
-from app.scraper.bgg_hotness import fetch_bgg_hotness_games, fetch_bgg_hotness_persons
+from app.scraper.bgg_hotness import fetch_bgg_hotness_games, fetch_bgg_hotness_persons, hotness_failed
 from app import jobs
 from app.database import AsyncSessionLocal
 from app.models.bgg_hotness import BGGHotGame, BGGHotPerson
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, text
-from app.utils.logging import log_info, log_success
+from app.utils.logging import log_error, log_info, log_success
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
@@ -14,6 +14,22 @@ from apscheduler.triggers.interval import IntervalTrigger
 async def update_hot_games(ctx=jobs.NULL_CTX):
     log_info("🔄 Aktualizacja listy hot games z BGG")
     games_data, detail_errors = await fetch_bgg_hotness_games(ctx=ctx)
+    if hotness_failed(len(games_data), detail_errors):
+        # Baza nietknięta: „wyczyść i wstaw" na pustej liście albo grach bez
+        # szczegółów skasowałoby poprzedni, dobry ranking. Wiadomość o porażce
+        # wysłał już scraper (nagłówek „FAILED").
+        reason = (
+            "BGG oddało pustą listę hot games" if not games_data
+            else f"Szczegóły nie pobrały się dla żadnej z {len(games_data)} gier"
+        )
+        log_error(f"❌ Hotness games: {reason} — baza bez zmian")
+        return {
+            "status": "failed",
+            "error": f"{reason} — baza bez zmian",
+            "total": len(games_data),
+            "errors": detail_errors,
+        }
+
     ctx.set_stage("db_sync", total=len(games_data), unit="games", index=3, count=3)
     ctx.set_progress(len(games_data))
 
@@ -23,12 +39,7 @@ async def update_hot_games(ctx=jobs.NULL_CTX):
         await session.commit()
 
     log_success(f"✅ Hotness games zapisane: {len(games_data)} gier")
-    result = {"status": "done", "total": len(games_data), "errors": detail_errors}
-    if games_data and detail_errors >= len(games_data):
-        # Wiadomość o porażce wysłał już scraper (nagłówek „FAILED").
-        result["status"] = "failed"
-        result["error"] = f"Szczegóły nie pobrały się dla żadnej z {len(games_data)} gier"
-    return result
+    return {"status": "done", "total": len(games_data), "errors": detail_errors}
 
 
 async def get_hot_games():
@@ -61,6 +72,11 @@ async def get_hotness_game_stats():
 async def update_hot_persons(ctx=jobs.NULL_CTX):
     log_info("🔄 Aktualizacja listy hot persons z BGG")
     persons_data = await fetch_bgg_hotness_persons(ctx=ctx)
+    if hotness_failed(len(persons_data)):
+        # Pusta lista to awaria źródła — nie czyścimy tabeli (wiadomość
+        # o porażce wysłał scraper).
+        log_error("❌ Hotness persons: BGG oddało pustą listę — baza bez zmian")
+        return {"status": "failed", "error": "BGG oddało pustą listę hot persons — baza bez zmian", "total": 0}
     ctx.set_stage("db_sync", total=len(persons_data), unit="people", index=2, count=2)
     ctx.set_progress(len(persons_data))
 

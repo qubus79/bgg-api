@@ -15,6 +15,7 @@ from app.utils.convert import to_bool, to_float, to_int
 from app.utils.logging import log_info, log_success
 from app.utils.model_helpers import apply_model_fields
 from app.utils.telegram_notify import send_scrape_message
+from app.scraper.bgg_collection_guard import check_full_collection
 ANSI_GREEN = "\033[32m"
 ANSI_YELLOW = "\033[33m"
 ANSI_RESET = "\033[0m"
@@ -421,16 +422,34 @@ async def fetch_private_collection_item(
     auth: BGGAuthSessionManager,
     bgg_id: int,
 ) -> Optional[Dict[str, Any]]:
-    """Dane zakupu jednej gry (pełny sync kolekcji); `None` — brak danych."""
+    """Dane zakupu jednej gry (pełny sync kolekcji).
+
+    `None` — nie udało się sprawdzić (błąd sieci, logowania, odpowiedzi),
+    `{}` — gry nie ma w prywatnej kolekcji, czyli nie ma czego zapisać.
+    """
     item = await fetch_private_collection_entry(client, auth, bgg_id)
-    if not item:
+    if item is None:
         return None
+    if not item:
+        return {}
     return private_purchase_fields(item)
 
 
 # =============================================================================
 # CO POBRAĆ: TYLKO NOWE, ZMIENIONE I PRZETERMINOWANE
 # =============================================================================
+
+def _keep_private_retry(data: Dict[str, Any]) -> None:
+    """Dane prywatne gry nie pobrały się — nie zapisujemy nowej daty zmiany.
+
+    Data zmiany (`last_modified`) decyduje, czy następny sync pobierze dane
+    prywatne. Zapisana mimo błędu oznaczałaby, że gra już nigdy (do kolejnej
+    zmiany w BGG) ich nie dostanie. Bez niej w bazie zostaje stara data (albo
+    brak daty u nowej gry), więc `plan_game_fetches` spróbuje ponownie.
+    Dane publiczne zapisują się normalnie, a prywatne w bazie zostają nietknięte.
+    """
+    data.pop("last_modified", None)
+
 
 def plan_game_fetches(
     basics: Dict[str, Dict[str, Any]],
@@ -444,8 +463,10 @@ def plan_game_fetches(
       `max_age_days`. Ocena, ranking, partie i statusy przychodzą z samej
       kolekcji, więc nie są powodem do pobierania szczegółów.
     - Dane prywatne (cena, data zakupu…): nowe gry i gry, których pozycja
-      w kolekcji się zmieniła (`lastmodified`). Gdy w bazie nie ma jeszcze
-      daty zmiany (pierwszy sync po wdrożeniu), ufamy temu, co już jest.
+      w kolekcji się zmieniła (`lastmodified`) — także gdy w bazie daty zmiany
+      nie ma. Brak daty przy grze z datą w BGG zostaje wyłącznie po nieudanym
+      pobraniu danych prywatnych (sync zapisuje ją wtedy celowo pusto), więc
+      to sygnał do ponowienia, a nie „ufamy temu, co jest".
     """
     details: List[str] = []
     private: List[str] = []
@@ -462,7 +483,7 @@ def plan_game_fetches(
 
         stored = row.get("last_modified")
         current = basic.get("last_modified")
-        if stored is not None and current != stored:
+        if current is not None and current != stored:
             private.append(bgg_id)
     return details, private
 
@@ -600,6 +621,9 @@ async def fetch_bgg_collection(username: str, ctx=None) -> None:
         # 1. Kolekcja — jedno zapytanie; BGG potrafi kazać czekać (202).
         ctx.set_stage("fetch_remote", detail=f"collection of {username}", index=1, count=STAGE_COUNT)
         collection_root = await fetch_xml(client, collection_url, on_wait=ctx.set_detail)
+        known = await _load_known_games()
+        # Pełny sync kasuje gry spoza odpowiedzi — tylko na kompletnej liście.
+        check_full_collection(collection_root, len(known), "gier")
         collection_data = parse_collection_data(collection_root)
         collection_ids = {int(bgg_id) for bgg_id in collection_data.keys() if bgg_id is not None}
         basics = {
@@ -609,7 +633,6 @@ async def fetch_bgg_collection(username: str, ctx=None) -> None:
         }
         log_info(f"🔍 Kolekcja: {len(basics)} gier")
 
-        known = await _load_known_games()
         now = datetime.utcnow()
         details_ids, private_ids = plan_game_fetches(basics, known, now)
         new_count = sum(1 for bgg_id in basics if int(bgg_id) not in known)
@@ -648,6 +671,7 @@ async def fetch_bgg_collection(username: str, ctx=None) -> None:
 
         # 3. Dane prywatne — jedno zapytanie na grę, tylko nowe i zmienione.
         private: Dict[str, Dict[str, Any]] = {}
+        private_failed: set[str] = set()
         ctx.set_stage("fetch_private", total=len(private_ids), unit="games", index=3, count=STAGE_COUNT)
         for number, bgg_id in enumerate(private_ids, start=1):
             if ctx.cancelled:
@@ -656,10 +680,16 @@ async def fetch_bgg_collection(username: str, ctx=None) -> None:
             title = basics[bgg_id].get("title") or f"ID={bgg_id}"
             ctx.set_detail(title)
             data = await fetch_private_collection_item(client, auth, int(bgg_id))
-            if data:
+            if data is None:
+                private_failed.add(bgg_id)
+            elif data:
                 private[bgg_id] = data
             ctx.set_progress(number)
-            log_info(f"🔒 [{number}/{len(private_ids)}] {title} — {'dane prywatne' if data else 'brak danych prywatnych'}")
+            outcome = (
+                "błąd — ponowię przy następnym przebiegu" if data is None
+                else "dane prywatne" if data else "brak danych prywatnych"
+            )
+            log_info(f"🔒 [{number}/{len(private_ids)}] {title} — {outcome}")
             if number < len(private_ids):
                 await asyncio.sleep(PRIVATE_PAUSE_SECONDS)
 
@@ -675,6 +705,8 @@ async def fetch_bgg_collection(username: str, ctx=None) -> None:
                 log_info(f"⚠️ {basic.get('title') or bgg_id} (ID={bgg_id}) — brak szczegółów, zapisuję dane z kolekcji")
             if bgg_id in private:
                 data.update(private[bgg_id])
+            elif bgg_id in private_failed:
+                _keep_private_retry(data)
             games_data.append(data)
 
         ctx.set_stage("db_sync", total=len(games_data), unit="games", index=4, count=STAGE_COUNT)
@@ -846,6 +878,8 @@ async def sync_collection_items(username: str, ids: List[int]) -> Dict[str, Any]
         if thing is not None:
             data.update(extract_details(thing))
             data["details_fetched_at"] = now
+        if entries.get(bgg_id) is None:
+            _keep_private_retry(data)
         if entry:
             data.update(private_status_fields(entry))
             data.update(private_purchase_fields(entry))

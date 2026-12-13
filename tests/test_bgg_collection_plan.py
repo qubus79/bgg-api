@@ -32,10 +32,17 @@ def test_old_or_missing_details_are_refreshed():
     assert plan_game_fetches(basics, known, NOW, max_age_days=30) == (["1", "2"], [])
 
 
-def test_first_run_without_stored_date_trusts_private_data():
+def test_missing_stored_date_retries_private_data():
+    # Brak daty w bazie przy dacie w BGG zostaje tylko po nieudanym pobraniu
+    # danych prywatnych — następny przebieg ma spróbować ponownie.
     known = {1: {"last_modified": None, "details_fetched_at": None}}
     details, private = plan_game_fetches({"1": {"last_modified": "x"}}, known, NOW)
-    assert details == ["1"] and private == []
+    assert details == ["1"] and private == ["1"]
+
+
+def test_no_date_anywhere_needs_no_private_data():
+    known = {1: {"last_modified": None, "details_fetched_at": NOW}}
+    assert plan_game_fetches({"1": {"last_modified": None}}, known, NOW) == ([], [])
 
 
 def test_chunks_of_twenty():

@@ -265,6 +265,17 @@ Telegram notifications:
   (`_runner` in app/jobs.py): state "failed", error from `result["error"]`/`["note"]`,
   last_success_at untouched, result kept. A job that catches its own errors must return
   such a status, or /jobs shows "succeeded".
+- Data safeguards (a source failure must never delete or overwrite good data; a failed item must
+  never leave a "done" marker):
+  - full collection/accessory syncs delete rows missing from BGG's answer only after
+    `app/scraper/bgg_collection_guard.py` accepts it (`<items>` root, item count == `totalitems`,
+    not empty while the table has rows); otherwise an exception, the table stays as is. sleeves-api
+    deletes sleeves of games missing from `bgg_collection`, so this protects user data there too;
+  - hotness tables are cleared and re-inserted only on a non-empty list with details for at least
+    one game; otherwise status "failed" and the previous ranking stays;
+  - a failed private-data fetch keeps the stored `last_modified` (a new game gets none), so
+    `plan_game_fetches` retries it next run; private fields are written only when fetched;
+  - Redis payload hashes (accessories, plays per game) are written only after the DB commit.
 - Partial failures: a job that catches per-item errors fails (`status: "failed"` + `error`)
   only when EVERY processed item failed (and there was at least one); then its own Telegram
   message has a "⚠️ FAILED" header and `severity="error"`. Here: plays in `game` mode (games)

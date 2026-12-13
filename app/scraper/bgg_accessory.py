@@ -17,6 +17,7 @@ from app.utils.bgg_hash_cache import BGGHashCache, build_hash_cache, compute_pay
 from app.utils.convert import to_bool, to_float, to_int
 from app.utils.logging import log_info, log_success
 from app.utils.telegram_notify import send_scrape_message
+from app.scraper.bgg_collection_guard import check_full_collection
 from app.utils.model_helpers import apply_model_fields
 
 
@@ -267,6 +268,10 @@ async def _persist_accessories(
     deleted_titles: List[str] = []
     skipped = 0
     skipped_titles: List[str] = []
+    # Hashe zapisujemy dopiero PO commicie. Zapisane wcześniej, przy nieudanym
+    # commicie (np. zerwane połączenie z bazą) oznaczałyby „już zapisane"
+    # i zmiana akcesorium byłaby pomijana aż do kolejnej zmiany w BGG.
+    pending_hashes: Dict[int, str] = {}
 
     session = AsyncSessionLocal()
     session = cast(AsyncSession, session)
@@ -299,7 +304,7 @@ async def _persist_accessories(
                 updated += 1
                 updated_titles.append(title)
                 if hash_cache and payload_hash:
-                    await hash_cache.set_hash("accessory", bgg_id, payload_hash)
+                    pending_hashes[bgg_id] = payload_hash
             else:
                 session.add(BGGAccessory(**data, changed_at=changes_api.db_now()))
                 await changes_api.forget_removed(session, "accessory", [bgg_id])
@@ -307,7 +312,7 @@ async def _persist_accessories(
                 inserted += 1
                 inserted_titles.append(title)
                 if hash_cache and payload_hash:
-                    await hash_cache.set_hash("accessory", bgg_id, payload_hash)
+                    pending_hashes[bgg_id] = payload_hash
 
         result = await session.execute(select(BGGAccessory.bgg_id))
         all_db_ids = set(result.scalars().all())
@@ -318,13 +323,16 @@ async def _persist_accessories(
             await session.execute(delete(BGGAccessory).where(BGGAccessory.bgg_id.in_(to_delete)))
             await changes_api.record_removed(session, "accessory", to_delete)
             deleted = len(to_delete)
-            if hash_cache:
-                for removed_id in to_delete:
-                    await hash_cache.delete_hash("accessory", removed_id)
 
         await session.commit()
     finally:
         await session.close()
+
+    if hash_cache:
+        for bgg_id, payload_hash in pending_hashes.items():
+            await hash_cache.set_hash("accessory", bgg_id, payload_hash)
+        for removed_id in to_delete:
+            await hash_cache.delete_hash("accessory", removed_id)
 
     return inserted, updated, deleted, skipped, inserted_titles, updated_titles, deleted_titles, skipped_titles
 
@@ -346,13 +354,15 @@ async def fetch_bgg_accessories(username: str, ctx=None) -> None:
     async with _make_client() as client:
         ctx.set_stage("fetch_remote", detail=f"kolekcja {username}", index=1, count=3)
         collection_root = await fetch_xml(client, collection_url)
+        known = await _load_known_details()
+        # Pełny sync kasuje akcesoria spoza odpowiedzi — tylko na kompletnej liście.
+        check_full_collection(collection_root, len(known), "akcesoriów")
         collection_data = parse_collection_data(collection_root)
 
         log_info(f"🔍 Znaleziono {len(collection_data)} akcesorii")
 
         collection_ids = {int(bgg_id) for bgg_id in collection_data.keys() if bgg_id is not None}
         basics = {bgg_id: extract_collection_basics(item) for bgg_id, item in collection_data.items()}
-        known = await _load_known_details()
         needed = ids_needing_details(basics, known)
         log_info(f"🧰 Szczegóły do pobrania: {len(needed)} z {len(basics)} (reszta bez zmian od ostatniego razu)")
 

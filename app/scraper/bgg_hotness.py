@@ -190,6 +190,15 @@ def extract_hot_game_details(item: ET.Element) -> Dict[str, Any]:
     }
 
 
+def hotness_failed(total: int, detail_errors: int = 0) -> bool:
+    """Czy pobranie hotness jest porażką: pusta lista albo szczegóły żadnej gry.
+
+    Wtedy tabela w bazie zostaje nietknięta — „wyczyść i wstaw" na takich
+    danych skasowałoby dobry ranking z poprzedniego przebiegu.
+    """
+    return total == 0 or detail_errors >= total
+
+
 async def _build_hot_game_payload(
     client: httpx.AsyncClient,
     sem: asyncio.Semaphore,
@@ -266,9 +275,9 @@ async def fetch_bgg_hotness_games(ctx=None) -> Tuple[List[Dict[str, Any]], int]:
             if detail_errors:
                 stats["Details not fetched"] = detail_errors
             # Błąd szczegółów jednej gry nie przerywa reszty. Gdy padły
-            # WSZYSTKIE, to porażka zadania (np. BGG niedostępne) — ta wiadomość
-            # jest wtedy jedyną o awarii, więc ma nagłówek porażki.
-            all_failed = bool(games) and detail_errors >= len(games)
+            # WSZYSTKIE albo BGG oddało pustą listę, to porażka zadania — ta
+            # wiadomość jest wtedy jedyną o awarii, więc ma nagłówek porażki.
+            all_failed = hotness_failed(len(games), detail_errors)
             end_time = datetime.utcnow()
             await send_scrape_message(
                 "BGG hotness games",
@@ -334,9 +343,18 @@ async def fetch_bgg_hotness_persons(ctx=None) -> List[Dict[str, Any]]:
                 top_person_note = f"🏅 {head_name} prowadzi w rankingu ({rank_text})"
             details = {"Top persons": top_persons}
             stats = {"Hot persons": len(persons)}
+            # Pusta lista to awaria źródła (BGG zawsze ma ranking), nie brak osób.
+            failed = hotness_failed(len(persons))
             end_time = datetime.utcnow()
             await send_scrape_message(
-                "BGG hotness persons", "✅ SUCCESS", start_time, end_time, stats, details, notes=top_person_note
+                "BGG hotness persons",
+                "⚠️ FAILED" if failed else "✅ SUCCESS",
+                start_time,
+                end_time,
+                stats,
+                details,
+                notes=top_person_note,
+                severity="error" if failed else "success",
             )
             return persons
     # Błąd musi POLECIEĆ dalej, a nie skończyć się pustą listą: `update_hot_persons`
