@@ -271,8 +271,12 @@ Telegram notifications:
     `app/scraper/bgg_collection_guard.py` accepts it (`<items>` root, item count == `totalitems`,
     not empty while the table has rows); otherwise an exception, the table stays as is. sleeves-api
     deletes sleeves of games missing from `bgg_collection`, so this protects user data there too;
-  - nothing else deletes games or accessories: `/bgg_games/sync_items` never deletes (an empty
-    private-API entry only lands in `skipped_removals`; `removed` stays in the reply, always empty);
+  - nothing else deletes games or accessories: `/bgg_games/sync_items` and
+    `/bgg_accessories/sync_items` never delete (an empty private-API entry only lands in
+    `skipped_removals`; `removed` stays in the reply, always empty);
+  - both `sync_items` take statuses from the private collection API; when that entry could not be
+    fetched (None), a row already in the DB keeps its statuses — the public collection XML can lag
+    behind an edit made in the app. The full syncs still take statuses from the public XML;
   - hotness tables are cleared and re-inserted only on a non-empty list with details for at least
     one game; otherwise status "failed" and the previous ranking stays;
   - a failed private-data fetch keeps the stored `last_modified` (a new game gets none), so

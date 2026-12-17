@@ -755,6 +755,30 @@ async def fetch_bgg_collection(username: str, ctx=None) -> None:
 # paczek `thing`.
 SYNC_ITEMS_MAX = int(os.getenv("BGG_SYNC_ITEMS_MAX", "60"))
 
+# Statusy gry (kolumny) — źródłem po zapisie w aplikacji jest prywatne API.
+STATUS_COLUMNS = (*_PRIVATE_STATUS_FIELDS.values(), "status_wishlist_priority")
+
+
+def keep_stored_statuses(data: Dict[str, Any], columns: Tuple[str, ...]) -> None:
+    """Prywatny wpis się nie pobrał (None) — statusów nie nadpisujemy.
+
+    Publiczne XML kolekcji potrafi przez dłuższy czas pokazywać stan sprzed
+    zmiany (np. nadal `preordered` po zmianie na `owned`), więc zapisany
+    z niego status cofnąłby zmianę zrobioną przed chwilą w aplikacji.
+    Zostaje stan z bazy; nowa pozycja (bez stanu w bazie) bierze XML.
+    """
+    for column in columns:
+        data.pop(column, None)
+
+
+async def stored_ids(model: Any, ids: List[int]) -> set[int]:
+    """Które z `ids` są już w tabeli `model`."""
+    if not ids:
+        return set()
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(select(model.bgg_id).where(model.bgg_id.in_(ids)))
+        return set(result.scalars().all())
+
 
 def basics_from_thing(item: ET.Element) -> Dict[str, Any]:
     """Dane gry z `thing` — dla gry, którą prywatne API już ma w kolekcji,
@@ -810,6 +834,9 @@ async def sync_collection_items(username: str, ids: List[int]) -> Dict[str, Any]
     - `thing&versions=1` — szczegóły gry i nazwa / języki wydania,
     - publiczne XML kolekcji (`collection&id=…`) — ocena, ranking, partie.
 
+    Gdy prywatny wpis się nie pobrał (None), statusy gry w bazie zostają
+    bez zmian — publiczne XML bywa nieświeże (`keep_stored_statuses`).
+
     Niczego nie usuwa: gdy prywatne API nie zna gry, zostaje ona w bazie,
     a jej id trafia do `skipped_removals` — usunięcie zrobi pełny sync
     kolekcji z bezpiecznikiem. Zwraca zapisane gry (jak `/bgg_collection`),
@@ -817,7 +844,7 @@ async def sync_collection_items(username: str, ids: List[int]) -> Dict[str, Any]
     """
     wanted = sorted({int(i) for i in ids if int(i) > 0})[:SYNC_ITEMS_MAX]
     if not wanted:
-        return {"games": [], "removed": []}
+        return {"games": [], "removed": [], "skipped_removals": []}
 
     id_list = ",".join(str(i) for i in wanted)
     collection_url = f"{BGG_XML_BASE}/collection?username={username}&id={id_list}&stats=1&version=1"
@@ -869,6 +896,7 @@ async def sync_collection_items(username: str, ids: List[int]) -> Dict[str, Any]
                 await asyncio.sleep(THING_REQUEST_PAUSE_SECONDS)
 
     now = datetime.utcnow()
+    in_db = await stored_ids(BGGGame, in_collection)
     games_data: List[Dict[str, Any]] = []
     for bgg_id in in_collection:
         thing = things.get(bgg_id)
@@ -886,6 +914,8 @@ async def sync_collection_items(username: str, ids: List[int]) -> Dict[str, Any]
             data["details_fetched_at"] = now
         if entries.get(bgg_id) is None:
             _keep_private_retry(data)
+            if bgg_id in in_db:
+                keep_stored_statuses(data, STATUS_COLUMNS)
         if entry:
             data.update(private_status_fields(entry))
             data.update(private_purchase_fields(entry))

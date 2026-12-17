@@ -19,6 +19,14 @@ from app.utils.logging import log_info, log_success
 from app.utils.telegram_notify import send_scrape_message
 from app.scraper.bgg_collection_guard import check_full_collection
 from app.utils.model_helpers import apply_model_fields
+from app.services.bgg.auth_session import BGGAuthSessionManager
+from app.scraper.bgg_game import (
+    PRIVATE_PAUSE_SECONDS,
+    SYNC_ITEMS_MAX,
+    fetch_private_collection_entry,
+    keep_stored_statuses,
+    stored_ids,
+)
 
 
 # =============================================================================
@@ -256,9 +264,12 @@ async def _load_known_details() -> Dict[int, Dict[str, Any]]:
 
 async def _persist_accessories(
     accessories_data: List[Dict[str, Any]],
-    collection_ids: set[int],
+    collection_ids: Optional[set[int]],
     hash_cache: BGGHashCache | None,
 ) -> tuple[int, int, int, int, List[str], List[str], List[str], List[str]]:
+    """Zapis do bazy. Usuwamy WYŁĄCZNIE przy pełnej liście (`collection_ids`,
+    sprawdzonej przez `bgg_collection_guard`); synchronizacja wybranych
+    akcesoriów (`collection_ids=None`) niczego nie usuwa."""
 
     inserted = 0
     updated = 0
@@ -314,9 +325,10 @@ async def _persist_accessories(
                 if hash_cache and payload_hash:
                     pending_hashes[bgg_id] = payload_hash
 
-        result = await session.execute(select(BGGAccessory.bgg_id))
-        all_db_ids = set(result.scalars().all())
-        to_delete = all_db_ids - collection_ids
+        to_delete: set[int] = set()
+        if collection_ids is not None:
+            result = await session.execute(select(BGGAccessory.bgg_id))
+            to_delete = set(result.scalars().all()) - collection_ids
         if to_delete:
             result = await session.execute(select(BGGAccessory.bgg_id, BGGAccessory.name).where(BGGAccessory.bgg_id.in_(to_delete)))
             deleted_titles.extend([row[1] or f"BGG ID {row[0]}" for row in result.all()])
@@ -423,3 +435,145 @@ async def fetch_bgg_accessories(username: str, ctx=None) -> None:
         "Removed accessories": deleted_titles,
     }
     await send_scrape_message("BGG accessories sync", "✅ SUCCESS", start_time, end_time, stats, details)
+
+
+# =============================================================================
+# SYNCHRONIZACJA WYBRANYCH AKCESORIÓW (z aplikacji, po edycji kolekcji)
+# =============================================================================
+
+# Statusy z prywatnego API kolekcji → kolumny `bgg_accessories`.
+_PRIVATE_STATUS_COLUMNS = {
+    "own": "owned",
+    "preordered": "preordered",
+    "wishlist": "wishlist",
+    "wanttobuy": "want_to_buy",
+    "wanttoplay": "want_to_play",
+    "want": "want",
+    "fortrade": "for_trade",
+    "prevowned": "previously_owned",
+}
+STATUS_COLUMNS = tuple(_PRIVATE_STATUS_COLUMNS.values())
+
+
+def private_status_fields(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Statusy akcesorium z prywatnego wpisu — świeższe niż publiczne XML."""
+    status = entry.get("status") if isinstance(entry.get("status"), dict) else {}
+    return {column: bool(to_bool(status.get(key))) for key, column in _PRIVATE_STATUS_COLUMNS.items()}
+
+
+def basics_from_thing(item: ET.Element) -> Dict[str, Any]:
+    """Dane akcesorium z `thing` — gdy prywatne API ma je już w kolekcji,
+    a publiczne XML kolekcji jeszcze nie (np. tuż po dodaniu z aplikacji)."""
+    name = None
+    for name_el in item.findall("name"):
+        if name_el.attrib.get("type") == "primary":
+            name = name_el.attrib.get("value")
+            break
+    return {
+        "name": name,
+        "year_published": to_int(_element_value(item.find("yearpublished"))),
+        "image": item.findtext("image"),
+    }
+
+
+async def sync_accessory_items(username: str, ids: List[int]) -> Dict[str, Any]:
+    """Synchronizuje z BGG tylko wybrane akcesoria — wołane przez aplikację
+    po zapisie z edytora kolekcji (`POST /bgg_accessories/sync_items`).
+
+    Źródła jak dla gier (`bgg_game.sync_collection_items`):
+    - prywatne API kolekcji — czy akcesorium jest w kolekcji i statusy,
+    - `thing` — opis i wydawca (oraz nazwa, gdy XML kolekcji go jeszcze nie ma),
+    - publiczne XML kolekcji (`subtype=boardgameaccessory&id=…`) — reszta.
+
+    Gdy prywatny wpis się nie pobrał (None), statusy w bazie zostają bez
+    zmian (publiczne XML bywa nieświeże). Niczego nie usuwa: akcesorium,
+    którego prywatne API nie zna, trafia do `skipped_removals` — usunięcie
+    zrobi pełny sync z bezpiecznikiem. `removed` zawsze puste (kontrakt).
+    """
+    wanted = sorted({int(i) for i in ids if int(i) > 0})[:SYNC_ITEMS_MAX]
+    if not wanted:
+        return {"accessories": [], "removed": [], "skipped_removals": []}
+
+    id_list = ",".join(str(i) for i in wanted)
+    collection_url = (
+        f"{BGG_XML_BASE}/collection?username={username}&subtype=boardgameaccessory&id={id_list}&stats=1"
+    )
+    log_info(f"🎯 Synchronizacja wybranych akcesoriów: {id_list}")
+
+    async with _make_client() as client:
+        auth = BGGAuthSessionManager()
+
+        collection_root = await fetch_xml(client, collection_url)
+        # Tylko prawdziwa lista kolekcji — przy błędzie BGG niczego nie zapisujemy.
+        if collection_root.tag != "items":
+            raise RuntimeError(f"BGG nie oddał kolekcji (<{collection_root.tag}>) — spróbuj później.")
+        basics = {
+            int(bgg_id): extract_collection_basics(item)
+            for bgg_id, item in parse_collection_data(collection_root).items()
+        }
+
+        # {} — nie ma go w kolekcji, None — nie wiadomo (błąd sieci/sesji).
+        entries: Dict[int, Optional[Dict[str, Any]]] = {}
+        for number, bgg_id in enumerate(wanted, start=1):
+            entries[bgg_id] = await fetch_private_collection_entry(client, auth, bgg_id)
+            if number < len(wanted):
+                await asyncio.sleep(PRIVATE_PAUSE_SECONDS)
+
+        in_collection = [
+            bgg_id for bgg_id in wanted
+            if entries[bgg_id] or (entries[bgg_id] is None and bgg_id in basics)
+        ]
+        skipped_removals = sorted(bgg_id for bgg_id in wanted if entries[bgg_id] == {})
+        for bgg_id in skipped_removals:
+            log_info(f"🛡️ {bgg_id}: prywatne API nie zna akcesorium — usunięcie pominięte, zrobi je pełny sync")
+
+        things: Dict[int, ET.Element] = {}
+        batches = chunks([str(i) for i in in_collection])
+        for number, batch in enumerate(batches, start=1):
+            root = await fetch_xml(client, THING_URL_TMPL.format(ids=",".join(batch)))
+            for item in root.findall("item"):
+                if item.attrib.get("id"):
+                    things[int(item.attrib["id"])] = item
+            if number < len(batches):
+                await asyncio.sleep(ACCESSORY_THING_PAUSE_SECONDS)
+
+    in_db = await stored_ids(BGGAccessory, in_collection)
+    accessories_data: List[Dict[str, Any]] = []
+    for bgg_id in in_collection:
+        thing = things.get(bgg_id)
+        data: Dict[str, Any] = {"bgg_id": bgg_id}
+        if bgg_id in basics:
+            data.update(basics[bgg_id])
+        elif thing is not None and thing.attrib.get("type") == "boardgameaccessory":
+            data.update(basics_from_thing(thing))
+        else:
+            # Brak w XML akcesoriów i `thing` nie jest akcesorium (np. gra) —
+            # nie zapisujemy go jako akcesorium.
+            log_info(f"⚠️ {bgg_id}: brak danych akcesorium z BGG — pomijam")
+            continue
+        if thing is not None:
+            data.update(extract_details(thing))
+        entry = entries.get(bgg_id)
+        if entry:
+            data.update(private_status_fields(entry))
+        elif bgg_id in in_db:
+            keep_stored_statuses(data, STATUS_COLUMNS)
+        accessories_data.append(data)
+
+    hash_cache = await build_hash_cache()
+    inserted, updated, _deleted, skipped, inserted_titles, updated_titles, _d, _s = await _persist_accessories(
+        accessories_data, None, hash_cache
+    )
+    log_success(
+        f"🎯 Wybrane akcesoria zsynchronizowane: dodane {inserted}, zmienione {updated}, "
+        f"bez zmian {skipped}, pominięte usunięcia {len(skipped_removals)}"
+        + (f" — {', '.join(inserted_titles + updated_titles)}" if inserted + updated else "")
+    )
+
+    saved = {data["bgg_id"] for data in accessories_data}
+    accessories: List[Dict[str, Any]] = []
+    if saved:
+        async with AsyncSessionLocal() as session:
+            result = await session.execute(select(BGGAccessory).where(BGGAccessory.bgg_id.in_(saved)))
+            accessories = [row.__dict__ for row in result.scalars().all()]
+    return {"accessories": accessories, "removed": [], "skipped_removals": skipped_removals}

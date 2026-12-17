@@ -6,7 +6,7 @@ from app.database import AsyncSessionLocal, engine
 from app.models.bgg_accessory import BGGAccessory, Base
 from app.models.removed_row import RemovedRow  # noqa: F401 — tabela dla create_all
 from app import changes as changes_api
-from app.scraper.bgg_accessory import fetch_bgg_accessories
+from app.scraper.bgg_accessory import fetch_bgg_accessories, sync_accessory_items
 from app.utils.logging import log_info, log_success
 
 USERNAME = "qubus"
@@ -55,6 +55,11 @@ async def update_bgg_accessories(ctx=jobs.NULL_CTX) -> dict:
 async def get_bgg_accessories_changes(since) -> dict:
     """Same zmiany akcesoriów od `since` — patrz `app/changes.py`."""
     return await changes_api.changes(BGGAccessory, "accessory", since, changes_api.row_dict, "accessories")
+
+
+async def sync_items(ids: list[int]) -> dict:
+    """Wybrane akcesoria prosto z BGG do bazy (endpoint `/sync_items`)."""
+    return await sync_accessory_items(USERNAME, ids)
 
 
 async def get_bgg_accessories() -> list:

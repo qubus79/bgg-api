@@ -3,6 +3,7 @@
 from datetime import datetime
 
 from fastapi import APIRouter
+from pydantic import BaseModel
 from app import jobs
 from app.tasks import bgg_accessory
 
@@ -29,3 +30,15 @@ async def get_bgg_accessories():
 async def get_bgg_accessories_changes(since: datetime):
     """Same zmiany akcesoriów od `since` — `accessories`, `removed`, `total`, `cursor`."""
     return await bgg_accessory.get_bgg_accessories_changes(since)
+
+
+class SyncItemsRequest(BaseModel):
+    ids: list[int]
+
+
+@router.post("/sync_items")
+async def sync_items(request: SyncItemsRequest):
+    """Synchronizacja wybranych akcesoriów z BGG — od razu, po edycji kolekcji
+    w aplikacji. Zwraca `accessories` (kształt jak `GET /`), `removed` (zawsze
+    puste — niczego nie usuwa) i `skipped_removals` (nieznane prywatnemu API)."""
+    return await bgg_accessory.sync_items(request.ids)
