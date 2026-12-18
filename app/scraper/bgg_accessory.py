@@ -21,11 +21,18 @@ from app.scraper.bgg_collection_guard import check_full_collection
 from app.utils.model_helpers import apply_model_fields
 from app.services.bgg.auth_session import BGGAuthSessionManager
 from app.scraper.bgg_game import (
+    DETAILS_MAX_AGE_DAYS,
     PRIVATE_PAUSE_SECONDS,
     SYNC_ITEMS_MAX,
+    _keep_private_retry,
+    extract_owned_version,
     fetch_private_collection_entry,
+    fetch_private_collection_item,
     keep_stored_statuses,
+    plan_game_fetches,
+    private_purchase_fields,
     stored_ids,
+    version_from_thing,
 )
 
 
@@ -37,6 +44,8 @@ BGG_XML_BASE = "https://boardgamegeek.com/xmlapi2"
 BGG_API_TOKEN = os.getenv("BGG_API_TOKEN")
 USER_AGENT = os.getenv("BGG_USER_AGENT", "BoardGamesApp-bgg-api/1.0")
 THING_URL_TMPL = f"{BGG_XML_BASE}/thing?id={{ids}}&stats=1"
+# Z wydaniami — `sync_items` wybiera nazwę i języki wydania z prywatnego wpisu.
+THING_VERSIONS_URL_TMPL = f"{BGG_XML_BASE}/thing?id={{ids}}&stats=1&versions=1"
 # BGG `thing` przyjmuje do 20 identyfikatorów naraz — jedno zapytanie na
 # paczkę zamiast jednego na akcesorium.
 THING_BATCH_SIZE = 20
@@ -165,6 +174,7 @@ def extract_collection_basics(item: ET.Element) -> Dict[str, Any]:
         "name": item.findtext("name"),
         "year_published": to_int(item.findtext("yearpublished")),
         "image": item.findtext("image"),
+        "thumbnail": item.findtext("thumbnail"),
         "num_plays": to_int(item.findtext("numplays")),
         "my_rating": to_float(_element_value(rating_el)),
         "average_rating": to_float(_element_value(average_rating_el)),
@@ -177,51 +187,52 @@ def extract_collection_basics(item: ET.Element) -> Dict[str, Any]:
         "want": bool(to_bool(_element_value(status, "want"))),
         "for_trade": bool(to_bool(_element_value(status, "fortrade"))),
         "previously_owned": bool(to_bool(_element_value(status, "prevowned"))),
+        "wishlist_priority": to_int(_element_value(status, "wishlistpriority")),
         "last_modified": _element_value(status, "lastmodified"),
+        # Wersja posiadanego egzemplarza (`collection&version=1`) — jak w grach.
+        **extract_owned_version(item),
     }
+
+
+def _link_values(detail_item: ET.Element, link_type: str) -> List[str]:
+    return [
+        value
+        for value in (l.attrib.get("value") for l in detail_item.findall("link") if l.attrib.get("type") == link_type)
+        if value
+    ]
 
 
 def extract_details(detail_item: ET.Element) -> Dict[str, Any]:
-    publisher_links = [
-        value
-        for value in (
-            l.attrib.get("value")
-            for l in detail_item.findall("link")
-            if l.attrib.get("type") == "boardgamepublisher"
-        )
-        if value
-    ]
-    publisher_str = ", ".join(publisher_links)
+    """Szczegóły z `thing` — te same listy co w grach (designers, artists,
+    publishers); `publisher` (po przecinku) zostaje dla starszych aplikacji."""
+    publishers = _link_values(detail_item, "boardgamepublisher")
     return {
         "description": detail_item.findtext("description"),
-        "publisher": publisher_str,
+        "publisher": ", ".join(publishers),
+        "designers": _link_values(detail_item, "boardgamedesigner"),
+        "artists": _link_values(detail_item, "boardgameartist"),
+        "publishers": publishers,
     }
 
 
 # =============================================================================
-# SZCZEGÓŁY: TYLKO NOWE I ZMIENIONE, PACZKAMI
+# CO POBRAĆ: SZCZEGÓŁY I DANE PRYWATNE — TA SAMA REGUŁA CO W GRACH
 # =============================================================================
 
-def ids_needing_details(
+def plan_accessory_fetches(
     basics: Dict[str, Dict[str, Any]],
     known: Dict[int, Dict[str, Any]],
-) -> List[str]:
-    """Akcesoria, dla których trzeba pobrać `thing` (opis, wydawca).
+    now: datetime,
+    max_age_days: int = DETAILS_MAX_AGE_DAYS,
+) -> tuple[List[str], List[str]]:
+    """Akcesoria, dla których trzeba pobrać szczegóły (`thing`) i dane prywatne.
 
-    Kolekcja podaje `lastmodified` każdej pozycji. Gdy jest taki sam jak
-    w bazie, opis i wydawca też się nie zmieniły — bierzemy je z bazy zamiast
-    pytać BGG. Nowe pozycje i pozycje bez daty zawsze idą do pobrania.
+    Dokładnie reguła gier (`bgg_game.plan_game_fetches`): szczegóły dla nowych,
+    bez szczegółów i starszych niż `max_age_days`; dane prywatne dla nowych
+    i tych, których `lastmodified` w BGG różni się od zapisanego (także pusty
+    zapisany — po nieudanym pobraniu albo jednorazowym uzupełnieniu danych).
     """
-    needed: List[str] = []
-    for bgg_id, basic in basics.items():
-        row = known.get(int(bgg_id))
-        if row is None:
-            needed.append(bgg_id)
-            continue
-        modified = basic.get("last_modified")
-        if not modified or modified != row.get("last_modified"):
-            needed.append(bgg_id)
-    return needed
+    return plan_game_fetches(basics, known, now, max_age_days)
 
 
 def chunks(ids: List[str], size: int = THING_BATCH_SIZE) -> List[List[str]]:
@@ -237,22 +248,16 @@ def parse_thing_batch(root: ET.Element) -> Dict[str, Dict[str, Any]]:
     }
 
 
-async def _load_known_details() -> Dict[int, Dict[str, Any]]:
-    """Akcesoria z bazy: data zmiany i szczegóły pobrane wcześniej."""
+async def _load_known_accessories() -> Dict[int, Dict[str, Any]]:
+    """Akcesoria z bazy: data zmiany pozycji i kiedy pobrano szczegóły."""
     async with AsyncSessionLocal() as session:
         result = await session.execute(
-            select(
-                BGGAccessory.bgg_id,
-                BGGAccessory.last_modified,
-                BGGAccessory.description,
-                BGGAccessory.publisher,
-            )
+            select(BGGAccessory.bgg_id, BGGAccessory.last_modified, BGGAccessory.details_fetched_at)
         )
         return {
             row.bgg_id: {
                 "last_modified": row.last_modified,
-                "description": row.description,
-                "publisher": row.publisher,
+                "details_fetched_at": row.details_fetched_at,
             }
             for row in result.all()
         }
@@ -360,13 +365,16 @@ async def fetch_bgg_accessories(username: str, ctx=None) -> None:
 
     log_info("📅 Rozpoczynam pobieranie akcesorii BGG")
     start_time = datetime.utcnow()
+    stage_count = 4
 
-    collection_url = f"{BGG_XML_BASE}/collection?username={username}&subtype=boardgameaccessory&stats=1"
+    collection_url = f"{BGG_XML_BASE}/collection?username={username}&subtype=boardgameaccessory&stats=1&version=1"
 
     async with _make_client() as client:
-        ctx.set_stage("fetch_remote", detail=f"kolekcja {username}", index=1, count=3)
+        auth = BGGAuthSessionManager()
+
+        ctx.set_stage("fetch_remote", detail=f"kolekcja {username}", index=1, count=stage_count)
         collection_root = await fetch_xml(client, collection_url)
-        known = await _load_known_details()
+        known = await _load_known_accessories()
         # Pełny sync kasuje akcesoria spoza odpowiedzi — tylko na kompletnej liście.
         check_full_collection(collection_root, len(known), "akcesoriów")
         collection_data = parse_collection_data(collection_root)
@@ -375,37 +383,65 @@ async def fetch_bgg_accessories(username: str, ctx=None) -> None:
 
         collection_ids = {int(bgg_id) for bgg_id in collection_data.keys() if bgg_id is not None}
         basics = {bgg_id: extract_collection_basics(item) for bgg_id, item in collection_data.items()}
-        needed = ids_needing_details(basics, known)
-        log_info(f"🧰 Szczegóły do pobrania: {len(needed)} z {len(basics)} (reszta bez zmian od ostatniego razu)")
+        now = datetime.utcnow()
+        details_ids, private_ids = plan_accessory_fetches(basics, known, now)
+        log_info(
+            f"🧰 Do pobrania: szczegóły {len(details_ids)}, dane prywatne {len(private_ids)} "
+            f"z {len(basics)} (reszta tylko dane z kolekcji)"
+        )
 
-        # Paczki po 20 — tu mija większość czasu, więc raportujemy postęp
-        # po każdej paczce.
-        ctx.set_stage("fetch_details", total=len(needed), unit="accessories", index=2, count=3)
+        # Szczegóły paczkami po 20 — postęp po każdej paczce.
+        ctx.set_stage("fetch_details", total=len(details_ids), unit="accessories", index=2, count=stage_count)
         details: Dict[str, Dict[str, Any]] = {}
-        batches = chunks(needed)
+        batches = chunks(details_ids)
         for number, batch in enumerate(batches, start=1):
             root = await fetch_xml(client, THING_URL_TMPL.format(ids=",".join(batch)))
             details.update(parse_thing_batch(root))
-            ctx.set_progress(min(number * THING_BATCH_SIZE, len(needed)))
+            ctx.set_progress(min(number * THING_BATCH_SIZE, len(details_ids)))
             if number < len(batches):
                 await asyncio.sleep(ACCESSORY_THING_PAUSE_SECONDS)
 
+        # Dane prywatne (zakup) — jedno zapytanie na akcesorium, jak w grach.
+        private: Dict[str, Dict[str, Any]] = {}
+        private_failed: set[str] = set()
+        ctx.set_stage("fetch_private", total=len(private_ids), unit="accessories", index=3, count=stage_count)
+        for number, bgg_id in enumerate(private_ids, start=1):
+            title = basics[bgg_id].get("name") or f"ID={bgg_id}"
+            ctx.set_detail(title)
+            data = await fetch_private_collection_item(client, auth, int(bgg_id))
+            if data is None:
+                private_failed.add(bgg_id)
+            elif data:
+                private[bgg_id] = data
+            ctx.set_progress(number)
+            outcome = (
+                "błąd — ponowię przy następnym przebiegu" if data is None
+                else "dane prywatne" if data else "brak danych prywatnych"
+            )
+            log_info(f"🔒 [{number}/{len(private_ids)}] {title} — {outcome}")
+            if number < len(private_ids):
+                await asyncio.sleep(PRIVATE_PAUSE_SECONDS)
+
+        # Zapis: dane z kolekcji dla wszystkich, szczegóły i dane prywatne
+        # tylko tam, gdzie je pobraliśmy (reszta zostaje w bazie).
         accessories_data: List[Dict[str, Any]] = []
         for bgg_id, basic in basics.items():
+            data: Dict[str, Any] = {"bgg_id": int(bgg_id), **basic}
             if bgg_id in details:
-                extra = details[bgg_id]
-            elif int(bgg_id) in known and bgg_id not in needed:
-                row = known[int(bgg_id)]
-                extra = {"description": row["description"], "publisher": row["publisher"]}
-            else:
-                log_info(f"⚠️ Pominięto {basic.get('name') or bgg_id} (ID={bgg_id}) - brak danych szczegółowych")
-                continue
-            accessories_data.append({"bgg_id": int(bgg_id), **basic, **extra})
+                data.update(details[bgg_id])
+                data["details_fetched_at"] = now
+            elif int(bgg_id) not in known:
+                log_info(f"⚠️ {basic.get('name') or bgg_id} (ID={bgg_id}) — brak szczegółów, zapisuję dane z kolekcji")
+            if bgg_id in private:
+                data.update(private[bgg_id])
+            elif bgg_id in private_failed:
+                _keep_private_retry(data)
+            accessories_data.append(data)
 
         hash_cache = await build_hash_cache()
         if hash_cache is None:
             log_info("🗂️ Hash cache Redis nie został skonfigurowany; każdy rekord będzie zapisywany.")
-        ctx.set_stage("db_sync", total=len(accessories_data), unit="accessories", index=3, count=3)
+        ctx.set_stage("db_sync", total=len(accessories_data), unit="accessories", index=4, count=stage_count)
         inserted, updated, deleted, skipped, inserted_titles, updated_titles, deleted_titles, skipped_titles = await _persist_accessories(
             accessories_data, collection_ids, hash_cache
         )
@@ -416,10 +452,13 @@ async def fetch_bgg_accessories(username: str, ctx=None) -> None:
             updated=updated,
             removed=deleted,
             skipped=skipped,
+            details=len(details_ids),
+            private=len(private_ids),
         )
 
     log_success(
-        f"🎉 Akcesoria BGG zostały zsynchronizowane z bazą danych (inserted={inserted}, updated={updated}, removed={deleted})"
+        f"🎉 Akcesoria BGG zostały zsynchronizowane z bazą danych (inserted={inserted}, updated={updated}, removed={deleted}) "
+        f"| szczegóły={len(details)}/{len(details_ids)}, prywatne={len(private)}/{len(private_ids)}"
     )
     end_time = datetime.utcnow()
     stats = {
@@ -428,13 +467,15 @@ async def fetch_bgg_accessories(username: str, ctx=None) -> None:
         "Updated": updated,
         "Removed": deleted,
         "Unchanged accessories": skipped,
+        "Details fetched": len(details),
+        "Private data fetched": len(private),
     }
-    details = {
+    details_summary = {
         "Added accessories": inserted_titles,
         "Updated accessories": updated_titles,
         "Removed accessories": deleted_titles,
     }
-    await send_scrape_message("BGG accessories sync", "✅ SUCCESS", start_time, end_time, stats, details)
+    await send_scrape_message("BGG accessories sync", "✅ SUCCESS", start_time, end_time, stats, details_summary)
 
 
 # =============================================================================
@@ -452,13 +493,17 @@ _PRIVATE_STATUS_COLUMNS = {
     "fortrade": "for_trade",
     "prevowned": "previously_owned",
 }
-STATUS_COLUMNS = tuple(_PRIVATE_STATUS_COLUMNS.values())
+STATUS_COLUMNS = (*_PRIVATE_STATUS_COLUMNS.values(), "wishlist_priority")
 
 
 def private_status_fields(entry: Dict[str, Any]) -> Dict[str, Any]:
     """Statusy akcesorium z prywatnego wpisu — świeższe niż publiczne XML."""
     status = entry.get("status") if isinstance(entry.get("status"), dict) else {}
-    return {column: bool(to_bool(status.get(key))) for key, column in _PRIVATE_STATUS_COLUMNS.items()}
+    fields: Dict[str, Any] = {
+        column: bool(to_bool(status.get(key))) for key, column in _PRIVATE_STATUS_COLUMNS.items()
+    }
+    fields["wishlist_priority"] = to_int(entry.get("wishlistpriority"))
+    return fields
 
 
 def basics_from_thing(item: ET.Element) -> Dict[str, Any]:
@@ -473,6 +518,7 @@ def basics_from_thing(item: ET.Element) -> Dict[str, Any]:
         "name": name,
         "year_published": to_int(_element_value(item.find("yearpublished"))),
         "image": item.findtext("image"),
+        "thumbnail": item.findtext("thumbnail"),
     }
 
 
@@ -481,12 +527,15 @@ async def sync_accessory_items(username: str, ids: List[int]) -> Dict[str, Any]:
     po zapisie z edytora kolekcji (`POST /bgg_accessories/sync_items`).
 
     Źródła jak dla gier (`bgg_game.sync_collection_items`):
-    - prywatne API kolekcji — czy akcesorium jest w kolekcji i statusy,
-    - `thing` — opis i wydawca (oraz nazwa, gdy XML kolekcji go jeszcze nie ma),
+    - prywatne API kolekcji — czy akcesorium jest w kolekcji, statusy,
+      wybrane wydanie i dane zakupu,
+    - `thing&versions=1` — szczegóły i nazwa / języki wydania (oraz nazwa
+      akcesorium, gdy XML kolekcji go jeszcze nie ma),
     - publiczne XML kolekcji (`subtype=boardgameaccessory&id=…`) — reszta.
 
     Gdy prywatny wpis się nie pobrał (None), statusy w bazie zostają bez
-    zmian (publiczne XML bywa nieświeże). Niczego nie usuwa: akcesorium,
+    zmian (publiczne XML bywa nieświeże), dane zakupu też, a `last_modified`
+    się nie zapisuje — pełny sync spróbuje ponownie. Niczego nie usuwa: akcesorium,
     którego prywatne API nie zna, trafia do `skipped_removals` — usunięcie
     zrobi pełny sync z bezpiecznikiem. `removed` zawsze puste (kontrakt).
     """
@@ -496,7 +545,7 @@ async def sync_accessory_items(username: str, ids: List[int]) -> Dict[str, Any]:
 
     id_list = ",".join(str(i) for i in wanted)
     collection_url = (
-        f"{BGG_XML_BASE}/collection?username={username}&subtype=boardgameaccessory&id={id_list}&stats=1"
+        f"{BGG_XML_BASE}/collection?username={username}&subtype=boardgameaccessory&id={id_list}&stats=1&version=1"
     )
     log_info(f"🎯 Synchronizacja wybranych akcesoriów: {id_list}")
 
@@ -530,7 +579,7 @@ async def sync_accessory_items(username: str, ids: List[int]) -> Dict[str, Any]:
         things: Dict[int, ET.Element] = {}
         batches = chunks([str(i) for i in in_collection])
         for number, batch in enumerate(batches, start=1):
-            root = await fetch_xml(client, THING_URL_TMPL.format(ids=",".join(batch)))
+            root = await fetch_xml(client, THING_VERSIONS_URL_TMPL.format(ids=",".join(batch)))
             for item in root.findall("item"):
                 if item.attrib.get("id"):
                     things[int(item.attrib["id"])] = item
@@ -538,6 +587,7 @@ async def sync_accessory_items(username: str, ids: List[int]) -> Dict[str, Any]:
                 await asyncio.sleep(ACCESSORY_THING_PAUSE_SECONDS)
 
     in_db = await stored_ids(BGGAccessory, in_collection)
+    now = datetime.utcnow()
     accessories_data: List[Dict[str, Any]] = []
     for bgg_id in in_collection:
         thing = things.get(bgg_id)
@@ -553,11 +603,17 @@ async def sync_accessory_items(username: str, ids: List[int]) -> Dict[str, Any]:
             continue
         if thing is not None:
             data.update(extract_details(thing))
+            data["details_fetched_at"] = now
         entry = entries.get(bgg_id)
         if entry:
             data.update(private_status_fields(entry))
-        elif bgg_id in in_db:
-            keep_stored_statuses(data, STATUS_COLUMNS)
+            data.update(private_purchase_fields(entry))
+            if thing is not None:
+                data.update(version_from_thing(thing, to_int(entry.get("versionid"))))
+        elif entry is None:
+            _keep_private_retry(data)
+            if bgg_id in in_db:
+                keep_stored_statuses(data, STATUS_COLUMNS)
         accessories_data.append(data)
 
     hash_cache = await build_hash_cache()

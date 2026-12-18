@@ -280,7 +280,8 @@ Telegram notifications:
   - hotness tables are cleared and re-inserted only on a non-empty list with details for at least
     one game; otherwise status "failed" and the previous ranking stays;
   - a failed private-data fetch keeps the stored `last_modified` (a new game gets none), so
-    `plan_game_fetches` retries it next run; private fields are written only when fetched;
+    `plan_game_fetches` retries it next run; private fields are written only when fetched
+    (games and accessories alike);
   - Redis payload hashes (accessories, plays per game) are written only after the DB commit.
 - Partial failures: a job that catches per-item errors fails (`status: "failed"` + `error`)
   only when EVERY processed item failed (and there was at least one); then its own Telegram
@@ -331,6 +332,21 @@ Notes for agents
 - Do not add new tooling without updating this file.
 - Keep changes focused; avoid refactors unless required.
 - Respect Railway deployment assumptions (env vars, Postgres on Railway).
+
+## Accessories = games (same scheme)
+- `bgg_accessories` mirrors the game data: the 7 `purchase_*` columns (same names/types as
+  `bgg_collection`), `wishlist_priority`, `version_name`/`version_languages`
+  (`collection&version=1`), `designers`/`artists`/`publishers` (JSONB lists; the old `publisher`
+  string stays for older app versions), `thumbnail`, `details_fetched_at`. Column names for
+  statuses stay accessory-style (`name`, `owned`, `for_trade`…), the app decodes them.
+- Full accessory sync plans fetches with the game rule (`plan_accessory_fetches` =
+  `plan_game_fetches`): details when new/missing/older than 30 days, private data when new or
+  `lastmodified` differs; same 007 retry. `/bgg_accessories/sync_items` writes purchase data and
+  the edition from the private entry, like games.
+- New columns are added at startup (`init_bgg_accessory_db` from `create_tables`) with
+  `ADD COLUMN IF NOT EXISTS`. When the purchase columns are created, every accessory's
+  `last_modified` is set to NULL once, so the next full sync fetches all private data and details.
+- Purchases endpoints (`/bgg_games/purchases*`) still cover games only (decision pending).
 
 ## Changes for the app (`/…/changes?since=`)
 - `GET /bgg_games/bgg_collection/changes` and `GET /bgg_accessories/changes` return rows changed

@@ -206,7 +206,7 @@ def test_accessory_sync_leaves_table_untouched_on_truncated_list(monkeypatch):
 
     monkeypatch.setattr(accessory_scraper, "_make_client", _Client)
     monkeypatch.setattr(accessory_scraper, "fetch_xml", fake_fetch_xml)
-    monkeypatch.setattr(accessory_scraper, "_load_known_details", fake_known)
+    monkeypatch.setattr(accessory_scraper, "_load_known_accessories", fake_known)
     monkeypatch.setattr(accessory_scraper, "_persist_accessories", must_not_persist)
     with pytest.raises(IncompleteCollectionError):
         asyncio.run(accessory_scraper.fetch_bgg_accessories("qubus"))

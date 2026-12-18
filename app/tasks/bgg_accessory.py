@@ -12,12 +12,55 @@ from app.utils.logging import log_info, log_success
 USERNAME = "qubus"
 
 
+# `create_all` nie dokłada kolumn do istniejącej tabeli — nowe dopisujemy
+# idempotentnie (jak w `app/tasks/bgg_game.py`).
+_ADD_COLUMNS_SQL = [
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS changed_at TIMESTAMPTZ DEFAULT now()",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS thumbnail VARCHAR",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS designers JSONB",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS artists JSONB",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS publishers JSONB",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS wishlist_priority INTEGER",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS version_name VARCHAR",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS version_languages VARCHAR",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS details_fetched_at TIMESTAMP",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS purchase_price_paid DOUBLE PRECISION",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS purchase_currency VARCHAR",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS purchase_currency_source VARCHAR",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS purchase_quantity INTEGER",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS purchase_acquisition_date TIMESTAMP",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS purchase_acquired_from VARCHAR",
+    "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS purchase_private_comment TEXT",
+]
+
+# Jednorazowe uzupełnienie danych przy dodaniu kolumn zakupu: istniejące
+# akcesoria mają niezmienione `lastmodified`, więc plan pobrań nigdy nie
+# sięgnąłby po ich dane prywatne. Pusta data zmiany = „pobierz ponownie"
+# (ta sama reguła co ponowienie po błędzie, `plan_accessory_fetches`).
+# Szczegóły dociągnie pusty `details_fetched_at`.
+_BACKFILL_MARKER_SQL = (
+    "SELECT 1 FROM information_schema.columns "
+    "WHERE table_name = 'bgg_accessories' AND column_name = 'purchase_price_paid'"
+)
+_BACKFILL_SQL = "UPDATE bgg_accessories SET last_modified = NULL"
+
+
+async def migrate_accessory_columns(conn) -> bool:
+    """Dokłada brakujące kolumny; zwraca True, gdy uruchomiło uzupełnienie danych."""
+    had_purchase_columns = (await conn.execute(text(_BACKFILL_MARKER_SQL))).first() is not None
+    for statement in _ADD_COLUMNS_SQL:
+        await conn.execute(text(statement))
+    if had_purchase_columns:
+        return False
+    await conn.execute(text(_BACKFILL_SQL))
+    log_info("🧰 Akcesoria: nowe kolumny zakupu — następny pełny sync pobierze dane prywatne i szczegóły")
+    return True
+
+
 async def init_bgg_accessory_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        await conn.execute(text(
-            "ALTER TABLE bgg_accessories ADD COLUMN IF NOT EXISTS changed_at TIMESTAMPTZ DEFAULT now()"
-        ))
+        await migrate_accessory_columns(conn)
 
 
 async def setup_accessory_scheduler():

@@ -18,7 +18,7 @@ from app.models.bgg_accessory import BGGAccessory
 from app.models.bgg_hotness import BGGHotGame
 from app.models.bgg_hotness import BGGHotPerson
 from app.tasks.bgg_game import init_bgg_db, setup_scheduler
-from app.tasks.bgg_accessory import setup_accessory_scheduler
+from app.tasks.bgg_accessory import init_bgg_accessory_db, setup_accessory_scheduler
 from app.tasks.bgg_hotness import setup_hotness_scheduler
 from app.tasks.daily_summary import setup_daily_summary_scheduler
 from app.tasks.bgg_plays import setup_plays_scheduler
@@ -33,6 +33,8 @@ async def create_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     await init_bgg_db()
+    # Nowe kolumny akcesoriów też od razu — `/bgg_accessories/` czyta wszystkie.
+    await init_bgg_accessory_db()
 
 # Inicjalizacja aplikacji i schedulerów
 @app.on_event("startup")

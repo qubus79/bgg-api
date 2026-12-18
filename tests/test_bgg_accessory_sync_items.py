@@ -6,6 +6,7 @@ Bez sieci i bazy: BGG, prywatne API, zapis i sesja są podmienione.
 
 import asyncio
 import xml.etree.ElementTree as ET
+from datetime import datetime
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -75,11 +76,11 @@ class _Session:
         return _Result()
 
 
-def _run(monkeypatch, entries, ids, in_db=(), xml=STALE_XML):
+def _run(monkeypatch, entries, ids, in_db=(), xml=STALE_XML, thing=THING):
     persisted = {}
 
     async def fake_fetch_xml(_client, url):
-        return ET.fromstring(xml if "/collection" in url else THING)
+        return ET.fromstring(xml if "/collection" in url else thing)
 
     async def fake_entry(_client, _auth, bgg_id):
         return entries.get(bgg_id)
@@ -284,3 +285,166 @@ def test_game_private_owned_still_wins(monkeypatch):
     game = _run_game(monkeypatch, OWNED, in_db={10})
 
     assert game["status_owned"] is True and game["status_preordered"] is False
+
+
+# --- 013: dane zakupu, wersja, szczegóły jak w grach -----------------------------------
+
+PURCHASE_ENTRY = {
+    "collid": "5", "status": {"own": True}, "wishlistpriority": 3, "versionid": "777",
+    "pricepaid": 49.0, "pp_currency": "EUR", "quantity": 1, "acquisitiondate": "2026-12-01",
+    "acquiredfrom": "Sklep", "privatecomment": "prezent",
+}
+
+THING_WITH_VERSION = """<items>
+  <item type="boardgameaccessory" id="10">
+    <name type="primary" value="Insert"/>
+    <description>Opis</description>
+    <link type="boardgamedesigner" id="2" value="Projektant"/>
+    <link type="boardgameartist" id="3" value="Grafik"/>
+    <link type="boardgamepublisher" id="1" value="Folded Space"/>
+    <versions>
+      <item type="boardgameaccessoryversion" id="777">
+        <name type="primary" value="English edition"/>
+        <link type="language" id="2184" value="English"/>
+      </item>
+    </versions>
+  </item>
+</items>"""
+
+
+def test_sync_items_saves_purchase_version_and_details(monkeypatch):
+    result, persisted = _run(monkeypatch, {10: PURCHASE_ENTRY}, [10], in_db={10}, thing=THING_WITH_VERSION)
+    item = persisted["data"][10]
+    assert item["purchase_price_paid"] == 49.0 and item["purchase_currency"] == "EUR"
+    assert item["purchase_acquired_from"] == "Sklep" and item["purchase_private_comment"] == "prezent"
+    assert item["wishlist_priority"] == 3
+    assert item["version_name"] == "English edition" and item["version_languages"] == "English"
+    assert item["designers"] == ["Projektant"] and item["artists"] == ["Grafik"]
+    assert item["publishers"] == ["Folded Space"] and item["publisher"] == "Folded Space"
+    assert item["details_fetched_at"] is not None
+    print("\nprzykładowe akcesorium (sync_items, 013):", {
+        k: v for k, v in result["accessories"][0].items() if not k.startswith("_")
+    })
+
+
+def test_sync_items_unknown_private_entry_keeps_purchase_and_retries(monkeypatch):
+    _result, persisted = _run(monkeypatch, {10: None}, [10], in_db={10})
+    item = persisted["data"][10]
+    assert "last_modified" not in item                  # pełny sync ponowi dane prywatne
+    assert not [k for k in item if k.startswith("purchase_")]
+
+
+# --- Pełny sync akcesoriów: etap danych prywatnych z ponowieniem 007 ---------------------
+
+FULL_XML = """<items totalitems="2">
+  <item objecttype="thing" objectid="1" subtype="boardgameaccessory" collid="1">
+    <name>Koszulki</name><thumbnail>https://img/t1.jpg</thumbnail>
+    <status own="1" prevowned="0" fortrade="0" want="0" wanttoplay="0" wanttobuy="0"
+            wishlist="0" preordered="0" lastmodified="2026-12-10 10:00:00"/>
+    <version><item type="boardgameaccessoryversion" id="9">
+      <name type="primary" value="Polish edition"/><link type="language" id="1" value="Polish"/>
+    </item></version>
+  </item>
+  <item objecttype="thing" objectid="2" subtype="boardgameaccessory" collid="2">
+    <name>Insert</name>
+    <status own="1" prevowned="0" fortrade="0" want="0" wanttoplay="0" wanttobuy="0"
+            wishlist="0" preordered="0" lastmodified="2026-12-10 10:00:00"/>
+  </item>
+</items>"""
+
+
+def _run_full(monkeypatch, known, private):
+    persisted = {}
+
+    async def fake_fetch_xml(_client, url):
+        return ET.fromstring(FULL_XML if "/collection" in url else THING_WITH_VERSION)
+
+    async def fake_known():
+        return known
+
+    async def fake_private(_client, _auth, bgg_id):
+        return private.get(bgg_id)
+
+    async def fake_persist(data, collection_ids, hash_cache):
+        persisted["data"] = {d["bgg_id"]: d for d in data}
+        persisted["collection_ids"] = collection_ids
+        return 0, 0, 0, 0, [], [], [], []
+
+    async def no_cache():
+        return None
+
+    async def no_message(*_a, **_k):
+        return True
+
+    monkeypatch.setattr(scraper, "_make_client", _Client)
+    monkeypatch.setattr(scraper, "BGGAuthSessionManager", lambda: None)
+    monkeypatch.setattr(scraper, "fetch_xml", fake_fetch_xml)
+    monkeypatch.setattr(scraper, "_load_known_accessories", fake_known)
+    monkeypatch.setattr(scraper, "fetch_private_collection_item", fake_private)
+    monkeypatch.setattr(scraper, "_persist_accessories", fake_persist)
+    monkeypatch.setattr(scraper, "build_hash_cache", no_cache)
+    monkeypatch.setattr(scraper, "send_scrape_message", no_message)
+    monkeypatch.setattr(scraper, "PRIVATE_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(scraper, "ACCESSORY_THING_PAUSE_SECONDS", 0)
+    asyncio.run(scraper.fetch_bgg_accessories("qubus"))
+    return persisted
+
+
+def test_full_sync_private_data_and_retry(monkeypatch):
+    # Stan po jednorazowym uzupełnieniu: pusta data zmiany, bez szczegółów.
+    known = {
+        1: {"last_modified": None, "details_fetched_at": None},
+        2: {"last_modified": None, "details_fetched_at": None},
+    }
+    persisted = _run_full(monkeypatch, known, {1: {"purchase_price_paid": 30.0}, 2: None})
+
+    first, second = persisted["data"][1], persisted["data"][2]
+    assert first["purchase_price_paid"] == 30.0
+    assert first["last_modified"] == "2026-12-10 10:00:00"
+    assert first["thumbnail"] == "https://img/t1.jpg"
+    assert first["version_name"] == "Polish edition" and first["version_languages"] == "Polish"
+    assert "last_modified" not in second                # błąd → ponowienie w następnym przebiegu
+    assert not [k for k in second if k.startswith("purchase_")]
+    assert persisted["collection_ids"] == {1, 2}       # pełny sync (z bezpiecznikiem) jak dotąd
+
+
+def test_full_sync_unchanged_fetches_nothing(monkeypatch):
+    known = {
+        1: {"last_modified": "2026-12-10 10:00:00", "details_fetched_at": datetime.utcnow()},
+        2: {"last_modified": "2026-12-10 10:00:00", "details_fetched_at": datetime.utcnow()},
+    }
+
+    persisted = _run_full(monkeypatch, known, {})
+    first = persisted["data"][1]
+    assert "description" not in first and "details_fetched_at" not in first   # szczegóły zostają w bazie
+    assert not [k for k in first if k.startswith("purchase_")]
+
+
+# --- Migracja kolumn + jednorazowe uzupełnienie ---------------------------------------
+
+class _Conn:
+    def __init__(self, has_purchase_columns):
+        self.has = has_purchase_columns
+        self.sql = []
+
+    async def execute(self, statement):
+        self.sql.append(str(statement))
+        has = self.has
+
+        class _Result:
+            def first(self):
+                return (1,) if has else None
+        return _Result()
+
+
+def test_migration_backfills_once():
+    from app.tasks import bgg_accessory as tasks
+
+    fresh = _Conn(has_purchase_columns=False)
+    assert asyncio.run(tasks.migrate_accessory_columns(fresh)) is True
+    assert any("SET last_modified = NULL" in s for s in fresh.sql)
+
+    again = _Conn(has_purchase_columns=True)
+    assert asyncio.run(tasks.migrate_accessory_columns(again)) is False
+    assert not any("UPDATE" in s for s in again.sql)
+    assert sum("ADD COLUMN IF NOT EXISTS" in s for s in again.sql) == len(tasks._ADD_COLUMNS_SQL)
