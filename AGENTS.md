@@ -28,7 +28,9 @@
 
 ### Zespół i współpraca z użytkownikiem
 
-- Zespół agentów w Orca (projekt-folder `BoardGameApp`): **Lider projektu** i 4 workery, każdy w swoim repo.
+- Zespół agentów w Orca albo w Rex (projekt-folder `BoardGameApp`; każdy zespół ma własne worktree —
+  Rex: `/Users/pawel/Developer/rex/worktrees/<repo>`, zasady `.zespol/BoardGameApp/zasady-rex.md`):
+  **Lider projektu** i 4 workery, każdy w swoim repo.
   Użytkownik rozmawia tylko z Liderem. Worker zmienia wyłącznie swoje repo; zmiany przekrojowe
   (API ↔ aplikacja) planuje Lider — najpierw kontrakt (endpoint, pola, kody błędów), potem zlecenia.
 - Użytkownik pisze po polsku — **odpowiadaj po polsku**. Teksty w UI aplikacji po angielsku,
@@ -60,8 +62,9 @@
   i Response, **nigdy nagłówki ani ciasteczka**). Zewnętrzne API zmieniają się bez zapowiedzi
   (BGG 11–12.2026: nowe endpointy previews, ścieżki mediów w liczbie pojedynczej).
 - Kod bazodanowy serwerów sprawdzaj na **tymczasowym Postgresie** (przepis w `games-api/AGENTS.md`)
-  i podawaj prawdziwy wynik. Czasy zmian dla `/…/changes` zawsze czasem bazy, nic nie może się
-  prześlizgnąć (szczegóły w `AGENTS.md` każdego serwera).
+  i podawaj prawdziwy wynik; gdzie Postgresa nie ma (Mac zespołu Rex — nie instalować), napisz
+  w raporcie „niesprawdzone na prawdziwej bazie”. Czasy zmian dla `/…/changes` zawsze czasem bazy,
+  nic nie może się prześlizgnąć (szczegóły w `AGENTS.md` każdego serwera).
 - **Dokumentacja:** każda zmiana architektury → aktualizuj `AGENTS.md` danego repo (zwięźle, stan
   obecny, bez historii). Sprawy do sprawdzenia przez użytkownika i propozycje →
   `games-api/docs/to-verify.md` (po sprawdzeniu usuwać).
@@ -145,13 +148,7 @@ Build, run, lint, test
 ----------------------------------------
 There is no dedicated build step; this is a Python service.
 
-Local run (dev):
-- uvicorn app.main:app --reload
-
-Install dependencies:
-- python -m venv venv
-- source venv/bin/activate
-- pip install -r requirements.txt
+Uruchomienie lokalne: `uv run --python 3.14.7 --no-project --with-requirements requirements.txt uvicorn app.main:app --reload` (wymaga prawdziwego `DATABASE_URL`).
 
 Linting:
 - No linter configured in repo (no ruff/flake8/black config found).
@@ -160,16 +157,14 @@ Linting:
 Testing:
 - pytest, tests live in tests/. No pytest.ini or tox.ini. Test deps are in
   requirements-dev.txt (`-r requirements.txt` + pytest); run through uv:
-  DATABASE_URL="postgresql+asyncpg://u:p@localhost/db" uv run --no-project --with-requirements requirements-dev.txt python -m pytest -q
+  DATABASE_URL="postgresql+asyncpg://u:p@localhost/db" uv run --python 3.14.7 --no-project --with-requirements requirements-dev.txt python -m pytest -q
+- Python 3.14.7 jest już w uv — nie instaluj innego; wersja Pythona na Railway nieprzypięta.
 - app/database.py requires DATABASE_URL to be set at import; any dummy URL works.
 - requirements.txt pins `==` the versions uv resolves; bump them deliberately.
 - Tests here do not touch the network or a real database. BGG is unreachable
   from CI, so scraper tests work on recorded response samples.
 
-Single test execution:
-- pytest tests/test_file.py::test_name
-- pytest -k "test_name"
-Note: These are standard pytest patterns and are not currently configured.
+Pojedynczy test: to samo polecenie + `tests/test_x.py::test_name` albo `-k name`.
 
 ----------------------------------------
 Environment and deployment
