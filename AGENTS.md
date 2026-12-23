@@ -28,8 +28,8 @@
 
 ### Zespół i współpraca z użytkownikiem
 
-- Zespół agentów w Orca albo w Rex (projekt-folder `BoardGameApp`; każdy zespół ma własne worktree —
-  Rex: `/Users/pawel/Developer/rex/worktrees/<repo>`, zasady `.zespol/BoardGameApp/zasady-rex.md`):
+- Zespół agentów w Orca albo w Herdr (projekt-folder `BoardGameApp`; każdy zespół ma własne worktree —
+  Herdr: `/Users/pawel/Developer/herdr/worktrees/<repo>`, zasady `.zespol/BoardGameApp/zasady-herdr.md`):
   **Lider projektu** i 4 workery, każdy w swoim repo.
   Użytkownik rozmawia tylko z Liderem. Worker zmienia wyłącznie swoje repo; zmiany przekrojowe
   (API ↔ aplikacja) planuje Lider — najpierw kontrakt (endpoint, pola, kody błędów), potem zlecenia.
@@ -62,7 +62,7 @@
   i Response, **nigdy nagłówki ani ciasteczka**). Zewnętrzne API zmieniają się bez zapowiedzi
   (BGG 11–12.2026: nowe endpointy previews, ścieżki mediów w liczbie pojedynczej).
 - Kod bazodanowy serwerów sprawdzaj na **tymczasowym Postgresie** (przepis w `games-api/AGENTS.md`)
-  i podawaj prawdziwy wynik; gdzie Postgresa nie ma (Mac zespołu Rex — nie instalować), napisz
+  i podawaj prawdziwy wynik; gdzie Postgresa nie ma (Mac użytkownika — nie instalować), napisz
   w raporcie „niesprawdzone na prawdziwej bazie”. Czasy zmian dla `/…/changes` zawsze czasem bazy,
   nic nie może się prześlizgnąć (szczegóły w `AGENTS.md` każdego serwera).
 - **Dokumentacja:** każda zmiana architektury → aktualizuj `AGENTS.md` danego repo (zwięźle, stan
@@ -113,7 +113,9 @@
 - Format dat: zawsze angielski, `AppDate` („05 November 2026”).
 - Ikony sekcji: gotowe PNG od użytkownika (Sleeving, Packs, Add-ons) w `Assets.xcassets/Section_*`,
   **bez generatorów w repo**; Hotness 🔥, Campaigns „All” 🚀, Backed 📦 — systemowe emoji.
-  Przed tytułami ekranów ikona sekcji. Tytuły: „My Games”, „My Accessories”.
+  To wygląd Classic; w nowym wyglądzie ikony sekcji to tylko SF Symbols (bez własnych rysunków i emoji;
+  logo źródeł i ikona Sleeve Mode zostają), a ikona przed tytułem ekranu to opcja, domyślnie wyłączona.
+  W Classic ikona sekcji jest przed tytułem zawsze. Tytuły: „My Games”, „My Accessories”.
 - Brak obrazka gry: zawsze `no_image_placeholder` (także przy błędzie wczytania i dla zastępczego
   obrazka BGG „No image available” — `AppStyle.coverURL`; wzorzec `pic1657689` niezweryfikowany).
 - Liczby z serwera w polach Core Data: czas gry `Integer 32` (pełna wartość — BGG ma gry z 60 000 min).
