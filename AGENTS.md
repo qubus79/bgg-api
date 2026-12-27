@@ -274,6 +274,9 @@ Telegram notifications:
   - both `sync_items` take statuses from the private collection API; when that entry could not be
     fetched (None), a row already in the DB keeps its statuses — the public collection XML can lag
     behind an edit made in the app. The full syncs still take statuses from the public XML;
+  - the edition (`version_name`/`version_languages`) in both `sync_items` follows the same rule
+    (`apply_private_version`): `versionid` 0/empty clears it; when it cannot be resolved (no private
+    entry, no `thing`, unknown `versionid`), a stored row keeps its edition, a new one takes the XML;
   - hotness tables are cleared and re-inserted only on a non-empty list with details for at least
     one game; otherwise status "failed" and the previous ranking stays;
   - a failed private-data fetch keeps the stored `last_modified` (a new game gets none), so

@@ -25,6 +25,7 @@ from app.scraper.bgg_game import (
     PRIVATE_PAUSE_SECONDS,
     SYNC_ITEMS_MAX,
     _keep_private_retry,
+    apply_private_version,
     extract_owned_version,
     fetch_private_collection_entry,
     fetch_private_collection_item,
@@ -32,7 +33,6 @@ from app.scraper.bgg_game import (
     plan_game_fetches,
     private_purchase_fields,
     stored_ids,
-    version_from_thing,
 )
 
 
@@ -535,7 +535,8 @@ async def sync_accessory_items(username: str, ids: List[int]) -> Dict[str, Any]:
 
     Gdy prywatny wpis się nie pobrał (None), statusy w bazie zostają bez
     zmian (publiczne XML bywa nieświeże), dane zakupu też, a `last_modified`
-    się nie zapisuje — pełny sync spróbuje ponownie. Niczego nie usuwa: akcesorium,
+    się nie zapisuje — pełny sync spróbuje ponownie. Wydanie, którego nie da
+    się ustalić, też zostaje z bazy (`apply_private_version`). Niczego nie usuwa: akcesorium,
     którego prywatne API nie zna, trafia do `skipped_removals` — usunięcie
     zrobi pełny sync z bezpiecznikiem. `removed` zawsze puste (kontrakt).
     """
@@ -608,12 +609,11 @@ async def sync_accessory_items(username: str, ids: List[int]) -> Dict[str, Any]:
         if entry:
             data.update(private_status_fields(entry))
             data.update(private_purchase_fields(entry))
-            if thing is not None:
-                data.update(version_from_thing(thing, to_int(entry.get("versionid"))))
         elif entry is None:
             _keep_private_retry(data)
             if bgg_id in in_db:
                 keep_stored_statuses(data, STATUS_COLUMNS)
+        apply_private_version(data, entry, thing, stored=bgg_id in in_db)
         accessories_data.append(data)
 
     hash_cache = await build_hash_cache()

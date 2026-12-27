@@ -757,6 +757,7 @@ SYNC_ITEMS_MAX = int(os.getenv("BGG_SYNC_ITEMS_MAX", "60"))
 
 # Statusy gry (kolumny) — źródłem po zapisie w aplikacji jest prywatne API.
 STATUS_COLUMNS = (*_PRIVATE_STATUS_FIELDS.values(), "status_wishlist_priority")
+VERSION_COLUMNS = ("version_name", "version_languages")
 
 
 def keep_stored_statuses(data: Dict[str, Any], columns: Tuple[str, ...]) -> None:
@@ -823,6 +824,35 @@ def version_from_thing(item: ET.Element, version_id: Optional[int]) -> Dict[str,
     return {}
 
 
+def apply_private_version(
+    data: Dict[str, Any],
+    entry: Optional[Dict[str, Any]],
+    thing: Optional[ET.Element],
+    stored: bool,
+) -> None:
+    """Wydanie egzemplarza w `sync_items` (gry i akcesoria) — tylko ze świeżego źródła.
+
+    - prywatny wpis bez wydania (`versionid` 0 albo pusty) → oba pola None,
+      także bez `thing` (odznaczenie wydania),
+    - prywatny wpis z wydaniem znalezionym w `thing` → jego nazwa i języki,
+    - inaczej wydania nie znamy: przy pozycji z bazy (`stored`) usuwamy oba
+      pola z `data`, więc zostają z bazy — publiczne XML kolekcji bywa
+      nieświeże. Nowa pozycja bierze XML.
+    """
+    if entry:
+        version_id = to_int(entry.get("versionid"))
+        if not version_id:
+            data.update({"version_name": None, "version_languages": None})
+            return
+        version = version_from_thing(thing, version_id) if thing is not None else {}
+        if version:
+            data.update(version)
+            return
+    if stored:
+        for column in VERSION_COLUMNS:
+            data.pop(column, None)
+
+
 async def sync_collection_items(username: str, ids: List[int]) -> Dict[str, Any]:
     """Synchronizuje z BGG tylko wybrane gry — wołane przez aplikację, gdy
     w kolekcji BGG widzi zmianę, której baza jeszcze nie ma, i po każdym
@@ -836,6 +866,7 @@ async def sync_collection_items(username: str, ids: List[int]) -> Dict[str, Any]
 
     Gdy prywatny wpis się nie pobrał (None), statusy gry w bazie zostają
     bez zmian — publiczne XML bywa nieświeże (`keep_stored_statuses`).
+    Tak samo wydanie, którego nie da się ustalić (`apply_private_version`).
 
     Niczego nie usuwa: gdy prywatne API nie zna gry, zostaje ona w bazie,
     a jej id trafia do `skipped_removals` — usunięcie zrobi pełny sync
@@ -919,8 +950,7 @@ async def sync_collection_items(username: str, ids: List[int]) -> Dict[str, Any]
         if entry:
             data.update(private_status_fields(entry))
             data.update(private_purchase_fields(entry))
-            if thing is not None:
-                data.update(version_from_thing(thing, to_int(entry.get("versionid"))))
+        apply_private_version(data, entry, thing, stored=bgg_id in in_db)
         games_data.append(data)
 
     inserted, updated, _deleted, inserted_titles, updated_titles, _deleted_titles = await _persist_games(games_data)
